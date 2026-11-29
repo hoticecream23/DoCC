@@ -197,6 +197,34 @@ def test_alignment_only_a_couple_of_rows_share_is_refused(tcfg):
     assert tables == []
 
 
+def _item_rows(n):
+    return [f"Item{i:04d}      Widget      {i * 3:>6}      {i * 7.5:>9.2f}" for i in range(n)]
+
+
+def test_a_long_table_band_is_searched_in_well_under_a_second_per_hundred_lines(tcfg):
+    """The search once re-judged every sub run, cubic in band length: 200 lines took a minute."""
+    import time
+
+    n = tcfg["text_grid"]["max_band_lines"]
+    body = "\n".join(_item_rows(n))
+    t0 = time.perf_counter()
+    tables, _ = detect_text_grid(0, body, 0, tcfg)
+    assert time.perf_counter() - t0 < 5.0
+    assert [(t.n_rows, t.n_cols) for t in tables] == [(n, 4)]
+
+
+def test_one_wide_row_rides_along_instead_of_splitting_the_table(tcfg):
+    """A row that crosses the separators once split this table in two and was dropped."""
+    rows = _item_rows(10)
+    rows[4] = "Item0004      Combined-description-spanning-columns-two-and-three"
+    body = "\n".join(rows)
+    tables, _ = detect_text_grid(0, body, 50, tcfg)
+    assert [(t.n_rows, t.n_cols) for t in tables] == [(10, 4)]
+    wide = sorted((c.col, c.text) for c in tables[0].cells if c.row == 4)
+    assert wide == [(0, "Item0004"), (1, "Combined-description-spanning-columns-two-and-three")]
+    assert all(body[c.char_start - 50 : c.char_end - 50] == c.text for c in tables[0].cells)
+
+
 # ------------------------------------------------------------- abstention
 
 

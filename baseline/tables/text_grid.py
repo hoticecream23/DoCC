@@ -5,6 +5,8 @@ The only signal available for .txt and .docx, which carry no geometry at all.
 
 from __future__ import annotations
 
+import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,25 +53,23 @@ class _PageText:
     offsets: list[int]
 
 
+def _content_mask(line: str) -> int:
+    """Bit j is set when column j of the line holds anything but a space."""
+    return int("".join("0" if ch == " " else "1" for ch in reversed(line)) or "0", 2)
+
+
+def _mask_runs(mask: int, width: int, min_width: int) -> list[tuple[int, int]]:
+    """Column ranges below width, at least min_width wide, with no bit set."""
+    bits = format(mask, f"0{width}b")[::-1][:width]
+    return [m.span() for m in re.finditer(f"0{{{max(min_width, 1)},}}", bits)]
+
+
 def _blank_runs(lines: list[str], width: int, min_width: int) -> list[tuple[int, int]]:
     """Column ranges that are blank on every line of the band."""
-    blank = []
-    for j in range(width):
-        if all(j >= len(ln) or ln[j] == " " for ln in lines):
-            blank.append(j)
-    runs = []
-    start: int | None = None
-    prev = 0
-    for j in blank:
-        if start is None:
-            start = j
-        elif j != prev + 1:
-            runs.append((start, prev + 1))
-            start = j
-        prev = j
-    if start is not None:
-        runs.append((start, prev + 1))
-    return [r for r in runs if (r[1] - r[0]) >= min_width]
+    mask = 0
+    for ln in lines:
+        mask |= _content_mask(ln)
+    return _mask_runs(mask, width, min_width)
 
 
 def detect_text_grid(page: int, page_text: str, page_start: int, tcfg: dict[str, Any]) -> tuple[list[Table], list[str]]:
@@ -117,19 +117,59 @@ def detect_text_grid(page: int, page_text: str, page_start: int, tcfg: dict[str,
     return tables, abstained
 
 
-def _best_sub_run(text: _PageText, band: list[int], params: _GridParams) -> tuple[int, Table] | None:
-    """Best table over every sub run of the band, with the run's start index."""
-    best_of: list[tuple[int, int, int, Table]] = []
+def _best_sub_run(text: _PageText, band: list[int], params: _GridParams) -> tuple[int, int, int | None] | None:
+    """Best sub run of the band as (start, end, spanning line), or None.
+
+    Each run grows one line at a time and keeps the union of its lines'
+    content, so its separators update in one step rather than being judged
+    again from scratch. Cells are counted only for a run that could still beat
+    the best so far, and only for the lines added since the last count, which
+    keeps a long band roughly quadratic rather than cubic.
+    """
+    lines = [text.lines[k] for k in band]
+    masks = [_content_mask(ln) for ln in lines]
+    best_key = (0, 0)
+    best: tuple[int, int, int | None] | None = None
     for i in range(len(band)):
-        for j in range(i + params.min_rows, len(band) + 1):
-            got, _ = _text_grid_band(text, band[i:j], params)
-            if got:
-                best_of.append((-got[0].n_cols, -got[0].n_rows, i, got[0]))
-    if not best_of:
-        return None
-    best_of.sort(key=lambda t: t[:3])
-    _, _, start, table = best_of[0]
-    return start, table
+        mask = width = cells = multi = 0
+        spanning: int | None = None
+        seps: list[tuple[int, int]] = []
+        bounds: list[tuple[int, int]] = []
+        counted: list[tuple[int, int]] = []  # the bounds `counts` were taken under
+        counts: list[int] = []
+        occupied: set[int] = set()
+        for j in range(i, len(band)):
+            new_mask, new_width = mask | masks[j], max(width, len(lines[j]))
+            if (new_mask, new_width) != (mask, width):
+                new_seps = _mask_runs(new_mask, new_width, params.min_sep)
+                new_bounds = _column_bounds(new_seps, new_width)
+                if j > i and spanning is None and len(new_bounds) < len(bounds):
+                    # One line that would merge the run's columns is carried as
+                    # a spanning row instead, so it neither splits the table
+                    # nor coarsens every other row of it.
+                    spanning = j
+                    continue
+                mask, width, seps, bounds = new_mask, new_width, new_seps, new_bounds
+            rows = j + 1 - i
+            if rows < params.min_rows or not seps or (len(bounds), rows) <= best_key:
+                continue
+            if counted != bounds:
+                counted, counts, occupied, cells, multi = bounds, [], set(), 0, 0
+            for k in range(i + len(counts), j + 1):
+                slots = _row_slots(lines[k], bounds, k == spanning, params.min_sep)
+                counts.append(len(slots))
+                occupied.update(c for c, _, _ in slots)
+                cells += len(slots)
+                multi += len(slots) >= MULTI_CELL_ROW
+            key = (len(occupied), rows)
+            if (
+                key > best_key
+                and key[0] >= params.min_cols
+                and cells >= params.min_cells
+                and multi / rows >= params.min_multi
+            ):
+                best_key, best = key, (i, j + 1, None if spanning is None else band[spanning])
+    return best
 
 
 def _search_band(text: _PageText, band: list[int], params: _GridParams) -> tuple[list[Table], list[str]]:
@@ -143,7 +183,10 @@ def _search_band(text: _PageText, band: list[int], params: _GridParams) -> tuple
 
     Objective: the most columns, then the most rows. Adding a line can only
     remove separators, never add one, so a candidate with more columns is
-    always the finer reading of the same region.
+    always the finer reading of the same region. The exception is one line
+    inside a run that crosses separators every other line keeps, a note or a
+    long description. It rides along as a spanning row, so it does not split
+    the table in two or drop out of it.
     """
     if len(band) > params.max_band_lines:
         # Quadratic search is not worth it on a wall of text, and a wall of
@@ -158,7 +201,8 @@ def _search_band(text: _PageText, band: list[int], params: _GridParams) -> tuple
         return [], why
 
     # Take the best candidate, then look either side of it for another table.
-    start, table = best
+    start, end, spanning = best
+    table = _text_grid_band(text, band[start:end], params, spanning)[0][0]
     used = {c.row + start for c in table.cells}
     lo, hi = min(used), max(used)
     tables = [table]
@@ -185,29 +229,46 @@ def _column_bounds(seps: list[tuple[int, int]], width: int) -> list[tuple[int, i
     return bounds
 
 
-def _grid_rows(text: _PageText, band: list[int], bounds: list[tuple[int, int]]) -> list[list[TableCell | None]]:
-    """Cut each band line at the column bounds. None where a slot is blank."""
-    grid: list[list[TableCell | None]] = []
-    for r, line_idx in enumerate(band):
-        line = text.lines[line_idx]
-        row_cells: list[TableCell | None] = []
+def _row_slots(line: str, bounds: list[tuple[int, int]], spanning: bool, min_sep: int) -> list[tuple[int, int, int]]:
+    """The cells of one line as (column, start, end), offsets within the line.
+
+    A line that keeps to the separators is cut at the column bounds. A
+    spanning line crosses them, so it is cut at its own gaps instead, each
+    piece going to the first column that ends after the piece starts, and
+    pieces that land in one column joined. Cutting it at the bounds would
+    lose whatever text sits in a separator.
+    """
+    if not spanning:
+        slots = []
         for c, (c0, c1) in enumerate(bounds):
             raw = line[c0:c1]
             content = raw.strip()
-            if not content:
-                row_cells.append(None)
-                continue
-            lead = len(raw) - len(raw.lstrip())
-            start = text.offsets[line_idx] + c0 + lead
-            row_cells.append(
-                TableCell(
-                    row=r,
-                    col=c,
-                    text=content,
-                    page=text.page,
-                    char_start=start,
-                    char_end=start + len(content),
-                )
+            if content:
+                start = c0 + len(raw) - len(raw.lstrip())
+                slots.append((c, start, start + len(content)))
+        return slots
+    ends = [c1 for _, c1 in bounds]
+    joined: dict[int, tuple[int, int]] = {}
+    for p0, p1 in _column_bounds(_blank_runs([line], len(line), min_sep), len(line)):
+        raw = line[p0:p1]
+        start = p0 + len(raw) - len(raw.lstrip())
+        col = min(bisect_right(ends, start), len(bounds) - 1)
+        joined[col] = (joined[col][0] if col in joined else start, p0 + len(raw.rstrip()))
+    return [(c, s, e) for c, (s, e) in joined.items()]
+
+
+def _grid_rows(
+    text: _PageText, band: list[int], bounds: list[tuple[int, int]], spanning: int | None, min_sep: int
+) -> list[list[TableCell | None]]:
+    """Cut each band line into its cells. None where a slot is blank."""
+    grid: list[list[TableCell | None]] = []
+    for r, line_idx in enumerate(band):
+        line = text.lines[line_idx]
+        row_cells: list[TableCell | None] = [None] * len(bounds)
+        for c, s, e in _row_slots(line, bounds, line_idx == spanning, min_sep):
+            start = text.offsets[line_idx] + s
+            row_cells[c] = TableCell(
+                row=r, col=c, text=line[s:e], page=text.page, char_start=start, char_end=start + e - s
             )
         grid.append(row_cells)
     return grid
@@ -230,16 +291,21 @@ def _compact(grid: list[list[TableCell | None]], keep: list[int]) -> tuple[list[
     return cells, multi
 
 
-def _text_grid_band(text: _PageText, band: list[int], params: _GridParams) -> tuple[list[Table], list[str]]:
-    """Judge one band as a single table. Returns it, or why it was rejected."""
-    body = [text.lines[i] for i in band]
+def _text_grid_band(
+    text: _PageText, band: list[int], params: _GridParams, spanning: int | None = None
+) -> tuple[list[Table], list[str]]:
+    """Judge one band as a single table. Returns it, or why it was rejected.
+
+    The spanning line, when given, takes no part in finding the separators.
+    """
+    body = [text.lines[i] for i in band if i != spanning]
     width = max(len(ln) for ln in body)
     seps = _blank_runs(body, width, params.min_sep)
     if not seps:
         return [], []
 
     bounds = _column_bounds(seps, width)
-    grid = _grid_rows(text, band, bounds)
+    grid = _grid_rows(text, band, bounds, spanning, params.min_sep)
 
     # Drop columns nothing lands in, which is what a margin looks like.
     keep = [c for c in range(len(bounds)) if any(row[c] is not None for row in grid)]
