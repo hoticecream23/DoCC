@@ -133,6 +133,23 @@ def test_no_field_offset_runs_past_the_text(cfg):
         assert 0 <= f.char_start <= f.char_end <= len(full)
 
 
+def test_a_char_that_lengthens_when_lowered_does_not_shift_offsets(cfg):
+    """U+0130 lowers to two chars; label hits must still index the original text."""
+    full = "İ" * 5 + " Invoice No: INV-2024-0042\nDue Date: 15/03/2025\nTotal Amount: 1,250.00\n"
+    fields, _ = extract_fields(full, [full], cfg, doc_class="invoice")
+    got = {f.field: f.value for f in fields}
+    assert got["invoice_number"] == "INV-2024-0042"
+    assert got["due_date"] == "15/03/2025"
+    assert got["total_amount"] == "1,250.00"
+
+
+def test_a_value_across_the_anchor_window_edge_is_read_whole(cfg):
+    """A cut at the window edge let 15/03/2025 read as 15/03/20 (2020)."""
+    full = "Due Date:" + " " * 51 + "15/03/2025\n"
+    fields, _ = extract_fields(full, [full], cfg, doc_class="invoice")
+    assert [f.value for f in fields if f.field == "due_date"] == ["15/03/2025"]
+
+
 def test_empty_document_yields_no_fields_and_no_errors(cfg):
     fields, errors = extract_fields("", [""], cfg, doc_class="invoice")
     assert fields == []

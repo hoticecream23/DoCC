@@ -149,8 +149,12 @@ def _anchor_hits(
     """Value matches near one label hit, after it and/or before it."""
     hits: list[_AnchorHit] = []
     if direction in ("after", "both"):
-        match = value_rx.search(full[label_end : label_end + window])
-        if match:
+        # Search to the end of the text and bound the match start only. A
+        # slice cut at the window lets $ or a lookahead pass mid-token
+        # (15/03/2025 read as 15/03/20). The slice still starts at label_end
+        # so a ^ in the value pattern anchors there.
+        match = value_rx.search(full[label_end:])
+        if match and match.start() < window:
             s, e, val = _span_of(match)
             hits.append((label_end + s, label_end + e, val, s))
     if direction in ("before", "both"):
@@ -207,6 +211,10 @@ def _anchor_candidates(full: str, fdef: dict[str, Any], default_window: int, lim
     direction = spec.get("direction", "after")
     value_rx = _compile(value_regex, bool(spec.get("ignorecase", False)))
     low = full.lower()
+    if len(low) != len(full):
+        # lower() lengthens some chars (U+0130 gives two), which shifts every
+        # offset found in low; keep each such char as it is.
+        low = "".join(lc if len(lc := ch.lower()) == 1 else ch for ch in full)
     if spec.get("label_rule") == layouts.COMPLETE_RULE:
         return _complete_candidates(full, low, spec, value_rx, window)[:limit]
 
