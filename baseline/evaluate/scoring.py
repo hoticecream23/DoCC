@@ -33,9 +33,15 @@ class PRF(TypedDict):
 
 
 def keys_of(row: Record) -> list[str]:
-    """Every join key a row offers, full value then file name."""
-    out = []
-    for k in KEYS:
+    """Every join key a row offers: doc_id with the file name, then each path in full and as a file name.
+
+    A row with no file name offers its doc_id alone. Byte-identical twins share a doc_id, so the
+    file name keeps each twin's gold row on its own prediction.
+    """
+    doc_id = row.get("doc_id")
+    name = next((Path(str(row[k])).name for k in ("filename", *KEYS[1:]) if row.get(k)), "")
+    out = [f"{doc_id}/{name}" if name else str(doc_id)] if doc_id else []
+    for k in KEYS[1:]:
         v = row.get(k)
         if v:
             out.append(str(v))
@@ -44,7 +50,9 @@ def keys_of(row: Record) -> list[str]:
 
 
 def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str], list[str]]:
-    """Match gold to predictions on doc_id, then path, then filename.
+    """Match gold to predictions on doc_id and file name, then path, then filename.
+
+    A gold row with no file name matches on doc_id alone.
 
     Args:
         gold: Gold records.
@@ -58,6 +66,8 @@ def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str],
     for p in pred:
         for k in keys_of(p):
             index.setdefault(k, p)
+        if p.get("doc_id"):
+            index.setdefault(str(p["doc_id"]), p)
 
     pairs: list[Pair] = []
     missing: list[str] = []

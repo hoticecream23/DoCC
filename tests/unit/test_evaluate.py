@@ -64,6 +64,15 @@ def test_join_matches_on_doc_id_then_path_then_filename():
     assert not missing and not extra
 
 
+def test_join_keeps_each_byte_identical_twin_on_its_own_prediction():
+    gold = [{"doc_id": "h", "path": f"r/{n}", "label": lb} for n, lb in (("A.pdf", "invoice"), ("B.pdf", "receipt"))]
+    pred = [{"doc_id": "h", "filename": n, "source_path": f"r/{n}"} for n in ("A.pdf", "B.pdf")]
+    pairs, missing, extra = join(gold, pred)
+    assert [(g["label"], p["filename"]) for g, p in pairs] == [("invoice", "A.pdf"), ("receipt", "B.pdf")]
+    assert not missing and not extra
+    assert [p["filename"] for _, p in join([{"doc_id": "h"}], pred)[0]] == ["A.pdf"]  # no file name: doc_id alone
+
+
 def test_join_reports_unmatched_gold():
     gold = [{"doc_id": "abc", "label": "x"}, {"doc_id": "nope", "label": "y"}]
     pred = [{"doc_id": "abc"}]

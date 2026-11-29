@@ -386,11 +386,13 @@ def resume_key(path: str | Path, cfg: Config) -> str:
 
 def _records(output: Path) -> list[dict[str, Any]]:
     rows = []
-    for line in output.read_text(encoding="utf-8").splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue  # a damaged line is re-run, as in existing_doc_ids
+    # Iterate the handle, not splitlines(): that also breaks on the raw U+2028 json.dumps leaves in strings.
+    with open(output, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue  # a damaged line is re-run, as in existing_doc_ids
     return [r for r in rows if isinstance(r, dict)]
 
 
@@ -428,45 +430,53 @@ def done_keys(output: str | Path, cfg: Config) -> set[str]:
     }
 
 
-def drop_errored(output: str | Path, stems: Collection[str]) -> int:
+def drop_errored(output: str | Path, stems: Collection[str]) -> set[str]:
     """Rewrite a pack results file without the records with diagnostics errors of the given documents.
 
     Call it on resume, after done_keys accepted the file, with the stems of the documents the run
     reads. Each dropped document runs again and is appended once, so the file keeps one line per
     document. A record whose stem is not in stems stays, since nothing would replace it, and so do
-    lines that are not JSON. The file is replaced atomically.
+    lines that are not JSON. The file is replaced atomically. When it cannot be replaced, as when a
+    reader holds it open on Windows, it is left as it is and the errored documents must not run again.
 
     Args:
         output: The results JSONL; a missing file is left alone.
         stems: File stems (manifest doc_ids) of the documents the run reads.
 
     Returns:
-        How many lines were dropped.
+        The stems whose errored records stay because the file could not be replaced; add them to
+        the done keys. Empty when the rewrite worked or nothing was dropped.
     """
     p = Path(output)
     if not p.exists():
-        return 0
+        return set()
     with open(p, encoding="utf-8") as fh:
         lines = list(fh)
-    kept = []
+    kept: list[str] = []
+    dropped: set[str] = set()
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             row = None
-        retry = (
-            isinstance(row, dict)
-            and bool((row.get("diagnostics") or {}).get("errors"))
-            and Path(str(row.get("filename"))).stem in stems
-        )
-        if not retry:
+        stem = Path(str(row.get("filename"))).stem if isinstance(row, dict) else ""
+        if isinstance(row, dict) and (row.get("diagnostics") or {}).get("errors") and stem in stems:
+            dropped.add(stem)
+        else:
             kept.append(line)
-    dropped = len(lines) - len(kept)
-    if dropped:
+    if not dropped:
+        return set()
+    try:
         with atomic_open(p, newline="\n") as out:
             out.writelines(kept)
-        log.info("records with errors dropped to run them again", extra={"n": dropped})
-    return dropped
+    except OSError as exc:
+        log.warning(
+            "results file not rewritten, so its records with errors stay and do not run again",
+            extra={"file": p.name, "error": type(exc).__name__, "n": len(dropped)},
+        )
+        return dropped
+    log.info("records with errors dropped to run them again", extra={"n": len(lines) - len(kept)})
+    return set()
 
 
 class _Hit(NamedTuple):

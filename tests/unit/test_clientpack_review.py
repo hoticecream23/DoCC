@@ -11,7 +11,7 @@ import yaml
 
 from baseline.clientpack import load_pack, materialize
 from baseline.clientpack_build import build_pack
-from baseline.clientpack_rules import child_roles, field_origin, key_gold, match_label, parse_dtype
+from baseline.clientpack_rules import child_roles, field_origin, is_marked_copy, key_gold, match_label, parse_dtype
 
 HEADER = "cabinet,folder,name,ext,size_kb,pages,in_zip,kind\n"
 SCHEMA_HEADER = "workbook,sheet,document_type,index_field,data_type,field_type,source\n"
@@ -83,6 +83,11 @@ def test_case_folders_with_one_document_are_still_cases(tmp_path: Path):
 
 def test_one_file_named_like_its_number_folder_is_not_a_case():
     assert child_roles("100", ["100"]) == ["document"]
+
+
+def test_an_arabic_word_in_a_file_stem_keeps_it_apart_from_its_number_folder():
+    assert child_roles("100", ["100.pdf", "100 مرفق.pdf"]) == ["document", "attachment"]
+    assert not is_marked_copy("100", "100 مرفق (1).pdf")
 
 
 def test_key_gold_needs_a_folder_label(tmp_path: Path):

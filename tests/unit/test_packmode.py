@@ -226,9 +226,35 @@ def test_drop_errored_removes_only_errored_records_of_the_documents_to_run(tmp_p
     rows = [("ok", []), ("bad", ["ocr: boom"]), ("gone", ["ocr: boom"]), ("bad", ["ocr: boom"])]
     lines = [json.dumps({"filename": f"{s}.pdf", "diagnostics": {"errors": e}}) + "\n" for s, e in rows]
     out.write_text("".join(lines) + "not json\n", encoding="utf-8", newline="")
-    assert packmode.drop_errored(out, {"ok", "bad"}) == 2
+    assert packmode.drop_errored(out, {"ok", "bad"}) == set()
     assert out.read_text(encoding="utf-8") == lines[0] + lines[2] + "not json\n"
-    assert packmode.drop_errored(out, {"ok", "bad"}) == 0
+    assert packmode.drop_errored(out, {"ok", "bad"}) == set()
+
+
+def test_drop_errored_leaves_a_file_it_cannot_replace_and_keeps_its_errored_documents_done(tmp_path, monkeypatch):
+    out = tmp_path / "out.jsonl"
+    rows = [("ok", []), ("bad", ["x"])]
+    text = "".join(json.dumps({"filename": f"{s}.pdf", "diagnostics": {"errors": e}}) + "\n" for s, e in rows)
+    out.write_text(text, encoding="utf-8")
+
+    def locked(*_: object) -> None:
+        raise PermissionError(13, "Access is denied")  # what Windows raises while a reader holds the file open
+
+    monkeypatch.setattr("os.replace", locked)
+    assert packmode.drop_errored(out, {"ok", "bad"}) == {"bad"}
+    assert out.read_text(encoding="utf-8") == text
+    assert [p.name for p in tmp_path.iterdir()] == ["out.jsonl"]
+
+
+def test_records_holding_a_line_separator_are_read_whole_in_pack_mode(pack_cfg, tmp_path):
+    out = tmp_path / "out.jsonl"
+    rec = {"cabinet_id": make_pack.SLUG, "filename": "a01.pdf", "text": {"full": "one two three\x85four"}}
+    good = json.dumps(rec, ensure_ascii=False) + "\n"
+    bad = json.dumps({**rec, "filename": "b.pdf", "diagnostics": {"errors": ["x"]}}, ensure_ascii=False) + "\n"
+    out.write_text(good + bad, encoding="utf-8", newline="\n")
+    assert packmode.done_keys(out, pack_cfg) == {"a01"}
+    assert packmode.drop_errored(out, {"a01", "b"}) == set()
+    assert out.read_bytes().decode("utf-8") == good
 
 
 def test_done_keys_are_doc_ids_in_normal_mode(base_cfg, tmp_path):

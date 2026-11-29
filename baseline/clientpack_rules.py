@@ -32,6 +32,10 @@ DATE_WORD = re.compile(r"^\s*date\b", re.IGNORECASE)  # "Date(...)" is a date; "
 # so "Payment Voucher" does not become "Payment Voucher Transfer".
 MIN_LABEL_COVERAGE = 0.75
 TYPE_QUALIFIER = re.compile(r"\([^)]*\)|\s[-–—]+.*$")  # "(Local GRN)" and " - Yellow" qualify a type
+# A bilingual name splits on these into ASCII and Arabic segments: "Purchase Invoice / فاتورة شراء".
+NAME_SEPARATOR = re.compile(r"[/|\\()\-\u2013\u2014]")
+ARABIC_SCRIPT = re.compile("[\u0600-\u06ff\ufb50-\ufdff\ufe70-\ufeff]")
+ASCII_ALNUM = re.compile(r"[0-9A-Za-z]")
 # Folders that only wrap the type folders: "Acme/Samples/Purchase Invoice/...".
 WRAPPER_NAMES = frozenset({"samples", "sample", "documents", "docs", "exporteddocuments"})
 
@@ -106,10 +110,12 @@ def fold(text: str) -> str:
 
 
 def norm(text: str) -> str:
-    """ASCII letters and digits lower-cased, the rest to spaces; fold when no ASCII letter or digit is left.
+    """ASCII letters and digits lower-cased, the rest to spaces, for an ASCII or bilingual name; else fold.
 
-    A bilingual name keeps only its English half, so "Year / السنة" still matches "Year";
-    an Arabic-only name keeps its own folded form instead of collapsing to "".
+    A name is bilingual when NAME_SEPARATOR splits it into segments that are each ASCII or Arabic
+    with no ASCII letter or digit, with both kinds present. It keeps only its English half, so
+    "Year / السنة" still matches "Year". Any other name folds whole, so "رقم VAT" and "مبلغ VAT"
+    stay apart and "فواتير LPO" does not become "LPO".
 
     Args:
         text: Any label, type name or field name.
@@ -117,7 +123,14 @@ def norm(text: str) -> str:
     Returns:
         The normalised form; "Delivery Note - Yellow" -> "delivery note yellow", "رقم ٤٥" -> "رقم 45".
     """
-    return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split()) or fold(text)
+    kinds = {
+        "ascii" if s.isascii() else "arabic" if ARABIC_SCRIPT.search(s) and not ASCII_ALNUM.search(s) else "other"
+        for s in NAME_SEPARATOR.split(text)
+        if s.strip()
+    }
+    if "ascii" in kinds and kinds <= {"ascii", "arabic"}:
+        return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split())
+    return fold(text)
 
 
 def compact(text: str) -> str:
@@ -398,10 +411,10 @@ def child_roles(child: str, names: list[str]) -> list[str] | None:
     """
     if len(names) == 1:
         return ["document"]
-    target = norm(child)
-    named = [norm(clean_stem(n)) == target for n in names]
+    target = fold(child)
+    named = [fold(clean_stem(n)) == target for n in names]
     if sum(named) > 1:
-        named = [norm(PurePosixPath(n).stem) == target for n in names]
+        named = [fold(PurePosixPath(n).stem) == target for n in names]
     if sum(named) != 1:
         return None
     return ["document" if n else "attachment" for n in named]
@@ -417,8 +430,8 @@ def is_marked_copy(child: str, name: str) -> bool:
     Returns:
         True for "3 (1).pdf" in folder "3"; False for "3.pdf" or "annex.pdf".
     """
-    target = norm(child)
-    return norm(clean_stem(name)) == target and norm(PurePosixPath(name).stem) != target
+    target = fold(child)
+    return fold(clean_stem(name)) == target and fold(PurePosixPath(name).stem) != target
 
 
 def dedup_rank(foreign: bool, folder: str, in_zip: str, rel_path: str) -> tuple[bool, bool, int, str]:

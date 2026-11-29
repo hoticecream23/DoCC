@@ -109,6 +109,12 @@ def test_an_english_label_matches_a_bilingual_type_name():
     )
 
 
+def test_arabic_names_with_an_ascii_token_fold_whole_and_bilingual_pairs_keep_their_english_half():
+    assert norm("رقم VAT") != norm("مبلغ VAT")
+    assert match_label("فواتير LPO", ["LPO", "فاتورة"]).target == ""
+    assert norm("Purchase Invoice / فاتورة شراء") == norm("Purchase Invoice (فاتورة شراء)") == "purchase invoice"
+
+
 def test_arabic_only_names_stay_distinct_and_non_empty():
     names = [norm("رقم الفاتورة"), norm("التاريخ"), norm("فاتورة شراء")]
     assert all(names) and len(set(names)) == len(names)
