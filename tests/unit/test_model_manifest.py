@@ -55,3 +55,21 @@ def test_train_writes_manifest_and_loads(tmp_path):
     assert text.endswith("  classifier/model.joblib\n")
     m = classify.load_model(tmp_path / "models" / "classifier")
     assert m.labels == ["invoice", "salary_slip"]
+
+
+def test_train_saves_plain_pickle_with_float32_weights(tmp_path):
+    f = tmp_path / "models" / "classifier" / classify.MODEL_FILE
+    classify.train(TEXTS, LABELS, f.parent)
+    assert b"NumpyArrayWrapper" not in f.read_bytes()
+    for cc in classify.load_verified(f).named_steps["clf"].calibrated_classifiers_:
+        assert cc.estimator.coef_.dtype == "float32" and cc.estimator.intercept_.dtype == "float32"
+
+
+def test_joblib_classifier_still_loads(tmp_path):
+    import joblib
+
+    f = tmp_path / "models" / "classifier" / classify.MODEL_FILE
+    f.parent.mkdir(parents=True)
+    joblib.dump(classify.build_estimator(3).fit(TEXTS, LABELS), f)
+    classify.record_hash(f)
+    assert classify.load_model(f.parent).labels == ["invoice", "salary_slip"]

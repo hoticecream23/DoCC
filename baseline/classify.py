@@ -7,7 +7,9 @@ any document class, that all lives in classes.yaml.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import pickle
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,7 +92,10 @@ def record_hash(path: str | Path) -> None:
 
 
 def load_verified(path: str | Path) -> Any:
-    """Run joblib.load only if path's sha256 matches the manifest. Unpickling runs code.
+    """Unpickle path only if its sha256 matches the manifest. Unpickling runs code.
+
+    Files with joblib array records go through joblib.load, whose pure-Python
+    unpickler takes seconds on large vocabularies; plain pickles load in C.
 
     Args:
         path: Model file to load.
@@ -108,10 +113,15 @@ def load_verified(path: str | Path) -> Any:
     want = read_manifest(mf).get(name)
     if want is None:
         raise ModelIntegrityError(f"model file {path} has no entry in {mf}, refusing to load")
-    got = hashlib.sha256(path.read_bytes()).hexdigest()
+    data = path.read_bytes()
+    got = hashlib.sha256(data).hexdigest()
     if got != want:
         raise ModelIntegrityError(f"model file {path} sha256 does not match {mf}, refusing to load")
-    return joblib.load(path)
+    # unpickle the checked bytes, not a second read of the file;
+    # a stray match only costs speed: joblib.load reads plain pickles too
+    if b"NumpyArrayWrapper" in data:
+        return joblib.load(io.BytesIO(data))
+    return pickle.loads(data)
 
 
 def rule_scores(full: str, pages: list[str], cfg: Config) -> dict[str, float]:
@@ -214,6 +224,24 @@ class ClassifierModel:
         return {lab: round(float(p), 4) for lab, p in zip(self.labels, probs, strict=True)}
 
 
+def save_pipeline(pipe: Pipeline, path: Path) -> None:
+    """Write a fitted pipeline as a plain pickle with float32 SVM weights, then record its hash.
+
+    float32 halves the file; the scores still come out float64 and move by
+    far less than the 4 decimals predict_scores keeps.
+
+    Args:
+        pipe: Pipeline fitted by build_estimator.
+        path: Model file to write.
+    """
+    for cc in pipe.named_steps["clf"].calibrated_classifiers_:
+        cc.estimator.coef_ = cc.estimator.coef_.astype("float32")
+        cc.estimator.intercept_ = cc.estimator.intercept_.astype("float32")
+    with atomic_open(path, mode="wb") as fh:
+        pickle.dump(pipe, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    record_hash(path)
+
+
 def train(texts: list[str], labels: list[str], out_dir: str | Path) -> dict[str, Any]:
     """Fit and persist.
 
@@ -230,8 +258,6 @@ def train(texts: list[str], labels: list[str], out_dir: str | Path) -> dict[str,
     """
     import collections
 
-    import joblib
-
     if len(texts) != len(labels):
         raise ValueError("texts and labels differ in length")
     counts = collections.Counter(labels)
@@ -247,9 +273,7 @@ def train(texts: list[str], labels: list[str], out_dir: str | Path) -> dict[str,
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    with atomic_open(out / MODEL_FILE, mode="wb") as fh:
-        joblib.dump(pipe, fh)
-    record_hash(out / MODEL_FILE)
+    save_pipeline(pipe, out / MODEL_FILE)
     meta = {
         "kind": "classifier",
         "labels": sorted(counts),
