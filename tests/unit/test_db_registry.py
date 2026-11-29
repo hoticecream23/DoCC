@@ -262,6 +262,31 @@ def test_list_audit_filters_by_document(conn):
     assert [r["audit_id"] for r in db_registry.list_audit(conn, doc_id=B)] == [2]
 
 
+class _Spy(sqlite3.Connection):
+    """Remembers the last statement, so a test can ask SQLite for its plan."""
+
+    def execute(self, sql, params=()):
+        self.last = (sql, params)
+        return super().execute(sql, params)
+
+
+def _plan(c):
+    sql, params = c.last
+    return " ".join(r[3] for r in sqlite3.Connection.execute(c, "EXPLAIN QUERY PLAN " + sql, params))
+
+
+def test_filtered_lists_search_an_index(tmp_path):
+    db.connect(tmp_path / "s.sqlite").close()
+    with closing(sqlite3.connect(tmp_path / "s.sqlite", factory=_Spy)) as c:
+        c.row_factory = sqlite3.Row
+        db_registry.list_audit(c, cabinet_id="acme")
+        assert "SEARCH audit_log USING INDEX audit_log_cabinet (cabinet_id=?)" in _plan(c)
+        db_registry.list_field_defs(c, "acme", "bill")
+        assert "(cabinet_id=? AND doc_type=?)" in _plan(c)
+        db.list_review_events(c, A)
+        assert "SEARCH review_events USING INDEX review_events_latest (doc_id=?)" in _plan(c)
+
+
 def test_a_pack_run_registers_its_cabinet_and_files_the_case(conn, cfg, tmp_path):
     pack_dir = make_pack.build(tmp_path / "pack")
     manifest = pack_dir / make_pack.SLUG / "manifest.csv"

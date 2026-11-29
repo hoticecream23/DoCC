@@ -244,11 +244,15 @@ def list_audit(
     Returns:
         One dict per row.
     """
-    sql = (
-        "SELECT audit_id, at, actor, action, cabinet_id, doc_id, detail FROM audit_log "
-        "WHERE (? IS NULL OR cabinet_id = ?) AND (? IS NULL OR doc_id = ?) ORDER BY audit_id DESC LIMIT ?"
-    )
-    rows = conn.execute(sql, (cabinet_id, cabinet_id, doc_id, doc_id, limit)).fetchall()
+    # Only the filters set: "? IS NULL OR col = ?" stops SQLite using the audit_log_cabinet index.
+    # Column names are literals here and every value is bound, so this is not injectable.
+    filters = (("cabinet_id", cabinet_id), ("doc_id", doc_id))
+    where = [(f"{c} = ?", v) for c, v in filters if v is not None]
+    sql = "SELECT audit_id, at, actor, action, cabinet_id, doc_id, detail FROM audit_log"
+    if where:
+        sql += " WHERE " + " AND ".join(clause for clause, _ in where)
+    params = [v for _, v in where] + [limit]
+    rows = conn.execute(sql + " ORDER BY audit_id DESC LIMIT ?", params).fetchall()
     return [{**dict(r), "detail": None if r["detail"] is None else json.loads(r["detail"])} for r in rows]
 
 
@@ -336,11 +340,13 @@ def list_field_defs(conn: sqlite3.Connection, cabinet_id: str, doc_type: str | N
     Returns:
         One dict per field definition.
     """
-    sql = (
-        "SELECT doc_type, name, ord, dtype, date_format, role, origin FROM field_defs "
-        "WHERE cabinet_id = ? AND (? IS NULL OR doc_type = ?) ORDER BY doc_type, ord"
-    )
-    return [dict(r) for r in conn.execute(sql, (cabinet_id, doc_type, doc_type)).fetchall()]
+    # Only the filters set: "? IS NULL OR col = ?" stops SQLite using the primary key for doc_type.
+    sql = "SELECT doc_type, name, ord, dtype, date_format, role, origin FROM field_defs WHERE cabinet_id = ?"
+    params = [cabinet_id]
+    if doc_type is not None:
+        sql += " AND doc_type = ?"
+        params.append(doc_type)
+    return [dict(r) for r in conn.execute(sql + " ORDER BY doc_type, ord", params).fetchall()]
 
 
 def key_field(conn: sqlite3.Connection, cabinet_id: str, doc_type: str) -> str | None:

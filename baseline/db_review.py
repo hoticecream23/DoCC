@@ -194,5 +194,8 @@ def list_review_events(conn: sqlite3.Connection, doc_id: str | None = None) -> l
     Returns:
         One dict per event, keyed by column name.
     """
-    sql = "SELECT * FROM review_events WHERE (? IS NULL OR doc_id = ?) ORDER BY doc_id, seq"
-    return [dict(r) for r in conn.execute(sql, [doc_id, doc_id]).fetchall()]
+    # Only the filter set: "? IS NULL OR doc_id = ?" stops SQLite using the review_events_latest index.
+    sql, params = "SELECT * FROM review_events", []
+    if doc_id is not None:
+        sql, params = sql + " WHERE doc_id = ?", [doc_id]
+    return [dict(r) for r in conn.execute(sql + " ORDER BY doc_id, seq", params).fetchall()]
