@@ -53,6 +53,11 @@ def test_a_phrase_only_match_is_kept_at_review_confidence(cfg):
     assert _read(cfg, "Invoice No", "Supplier Invoice No: S-99", role="key")[1:] == ("S-99", PHRASE_CONFIDENCE)
 
 
+def test_a_value_across_the_window_edge_is_read_whole(cfg):
+    """A cut at the window edge let 15/03/2025 read as 15/03/20 (2020)."""
+    assert _read(cfg, "Date", "Date:" + " " * 51 + "15/03/2025", "date")[0] == "15/03/2025"
+
+
 def test_a_value_on_the_next_line_is_read(cfg):
     assert _read(cfg, "PV No", "PV No.\nPV-14380")[0] == "PV-14380"
 

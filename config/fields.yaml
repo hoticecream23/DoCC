@@ -69,7 +69,9 @@ fields:
     normalizer: lower_strip
     strategies: [pattern]
     pattern:
-      regex: '\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b'
+      # A local part is at most 64 characters (RFC 5321). The bound stops a long
+      # run of dots and digits being rescanned from every word boundary.
+      regex: '\b([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b'
       validator: email
       confidence_validated: 0.95
       confidence_unvalidated: 0.4
@@ -209,14 +211,15 @@ fields:
     anchor:
       window: 80
       direction: after
-      # A number followed by % is a rate, never the total ("GST @6%").
-      value_regex: '(?:(?:INR|Rs\.?|₹|\$)\s*)?([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9.]*\s*%)'
+      # A number followed by % is a rate, never the total ("GST @6%"). The % is
+      # looked for within 20 characters, so a long digit run is not rescanned.
+      value_regex: '(?:(?:INR|Rs\.?|₹|\$)\s*)?([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9.]{0,20}\s*%)'
       # Refuse a label hit whose own line names a different quantity:
       # "sub total", "tax total", "total qty", "total gst", "total (excl gst)".
       # "total includes gst" is the grand total and is kept; "total includes
       # 6% gst" stays refused, as the next number there is often not the total.
       reject_before: '(?:sub|tax|gst|in)[\s-]*$'
-      reject_after: '^\s*(?:\(?\s*excl|\(?\s*exclusive|\(?\s*excluding|qty|quantity|items?\b|savings?|discount|gst\s*(?:\(|:|$)|tax\b|includes(?!\s+gst\b)|[0-9]+%\s*supplies|sales\s*\(?\s*excl|\(\s*[a-z]\s*\))'
+      reject_after: '^\s*(?:(?:\(\s*)?excl|qty|quantity|items?\b|savings?|discount|gst\s*(?:\(|:|$)|tax\b|includes(?!\s+gst\b)|[0-9]+%\s*supplies|sales\s*(?:\(\s*)?excl|\(\s*[a-z]\s*\))'
       labels:
         - {text: "grand total", specificity: 1.0}
         - {text: "total amount due", specificity: 1.0}
@@ -294,7 +297,7 @@ fields:
       # A first line that already ends in BHD, SB or S/B is complete.
       # text_norm turns the line break into a space.
       # ponytail: two lines at most; a third wrapped line stays truncated.
-      regex: '(?im)\A(?:[ \t]*(?:[^a-z\n]*|(?:(?!\b(?:tax[ \t]*invoice|invoice|receipt|copy)\b)[^\n])*\b(?:tax[ \t]*invoice|invoice|receipt|copy)\b[^\n]*|[0-9]{1,2}[ /.-](?:[0-9]{1,2}|[a-z]{3,9})[ /.-][0-9]{2,4}\b[^\n]*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[ \t]+[0-9]{4}[ \t]*)\n){0,3}[ \t]*(?![^\n]*\b(?:invoice|receipt|copy)\b)(?!(?:tel|fax|gst|no|lot|jalan)\b)(?-i:([A-Z0-9&][^\na-z(]{0,80}?[A-Z][^\na-z(]{0,80}?(?:(?<!BHD)(?<!BHD\.)(?<!\bSB)(?<!S/B)\n[ \t]*(?i:(?![^\n]*\b(?:tel|fax|gst|no|lot|jalan|jln|lorong|taman|batu|kg|kampung|bandar|road|street|floor|tingkat|blok|block|level|tax|invoice|receipt|copy|total|cash)\b))[A-Z][A-Z&./ -]{0,38}[A-Z.](?=[ \t]*$))?))[ \t]*(?:\(|$)(?=[\s\S]*\b(?:total|amount|invoice|receipt)\b)'
+      regex: '(?im)\A(?:[ \t]*(?![ \t])(?:[^a-z\n]*|(?:(?!\b(?:tax[ \t]*invoice|invoice|receipt|copy)\b)[^\n])*\b(?:tax[ \t]*invoice|invoice|receipt|copy)\b[^\n]*|[0-9]{1,2}[ /.-](?:[0-9]{1,2}|[a-z]{3,9})[ /.-][0-9]{2,4}\b[^\n]*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[ \t]+[0-9]{4}[ \t]*)\n){0,3}[ \t]*(?![ \t])(?![^\n]*\b(?:invoice|receipt|copy)\b)(?!(?:tel|fax|gst|no|lot|jalan)\b)(?-i:([A-Z0-9&][^\na-z(]{0,80}?[A-Z][^\na-z(]{0,80}?(?:(?<!BHD)(?<!BHD\.)(?<!\bSB)(?<!S/B)\n[ \t]*(?![ \t])(?i:(?![^\n]*\b(?:tel|fax|gst|no|lot|jalan|jln|lorong|taman|batu|kg|kampung|bandar|road|street|floor|tingkat|blok|block|level|tax|invoice|receipt|copy|total|cash)\b))[A-Z][A-Z&./ -]{0,38}[A-Z.](?=[ \t]*$))?))[ \t]*(?:\(|$)(?=[\s\S]*\b(?:total|amount|invoice|receipt)\b)'
       confidence_unvalidated: 0.5
     anchor:
       window: 90
@@ -328,6 +331,9 @@ fields:
   #   "<petitioner> vs <respondent> on <day> <Month>, <year>"
   # The title wraps onto a second line at most, anywhere in it. The \A anchor
   # means only the start of the document can match, never a case cited in the body.
+  # Each title line is read up to 300 characters, and each party starts and ends
+  # on a non-space (a wrapped line may hold one space), so a long line of spaces
+  # or "vs" is never rescanned.
   # ponytail: title patterns are indiankanoon only. A judgment from another
   # source falls through to the header patterns below or returns nothing.
   - name: petitioner
@@ -337,7 +343,7 @@ fields:
     normalizer: text_norm
     strategies: [pattern]
     pattern:
-      regex: '\A\s*([^\n]+?(?:\n[^\n]+?)?)\s+vs\.?\s+[^\n]+?(?:\n[^\n]+?)?\s+on\s+[0-9]{1,2}\s+[A-Za-z]+,\s+[0-9]{4}'
+      regex: '\A\s*(\S[^\n]{0,300}?(?:\n[^\n]{1,300}?)?)(?:(?<!\s)|(?<=\n[^\n]))\s+vs\.?\s+\S[^\n]{0,300}?(?:\n[^\n]{1,300}?)?(?:(?<!\s)|(?<=\n[^\n]))\s+on\s+[0-9]{1,2}\s+[A-Za-z]+,\s+[0-9]{4}'
       confidence_unvalidated: 0.9
 
   - name: respondent
@@ -347,7 +353,7 @@ fields:
     normalizer: text_norm
     strategies: [pattern]
     pattern:
-      regex: '\A\s*[^\n]+?(?:\n[^\n]+?)?\s+vs\.?\s+([^\n]+?(?:\n[^\n]+?)?)\s+on\s+[0-9]{1,2}\s+[A-Za-z]+,\s+[0-9]{4}'
+      regex: '\A\s*\S[^\n]{0,300}?(?:\n[^\n]{1,300}?)?(?:(?<!\s)|(?<=\n[^\n]))\s+vs\.?\s+(\S[^\n]{0,300}?(?:\n[^\n]{1,300}?)?)(?:(?<!\s)|(?<=\n[^\n]))\s+on\s+[0-9]{1,2}\s+[A-Za-z]+,\s+[0-9]{4}'
       confidence_unvalidated: 0.9
 
   - name: judgment_date
@@ -358,7 +364,7 @@ fields:
     strategies: [pattern]
     pattern:
       # 1 January 1800 is the date indiankanoon prints when it has none.
-      regex: '\A\s*[^\n]+?(?:\n[^\n]+?)?\s+vs\.?\s+[^\n]+?(?:\n[^\n]+?)?\s+on\s+([0-9]{1,2}\s+[A-Za-z]+,\s+(?!1800\b)[0-9]{4})'
+      regex: '\A\s*\S[^\n]{0,300}?(?:\n[^\n]{1,300}?)?(?:(?<!\s)|(?<=\n[^\n]))\s+vs\.?\s+\S[^\n]{0,300}?(?:\n[^\n]{1,300}?)?(?:(?<!\s)|(?<=\n[^\n]))\s+on\s+([0-9]{1,2}\s+[A-Za-z]+,\s+(?!1800\b)[0-9]{4})'
       validator: date_sane
       validator_args: {min_year: 1900}
       confidence_validated: 0.95
@@ -421,7 +427,9 @@ fields:
     anchor:
       window: 60
       direction: after
-      value_regex: '[ \t]*:?\s*([A-Za-z][^\n]*?[0-9]+[^\n]*?(?:of[ \t]+|/)[0-9]{4})'
+      # Up to 80 characters before the number and between it and the year; the
+      # number is taken whole, so a long run of digits or letters is read once.
+      value_regex: '(?<!\s)[ \t]*(?![ \t]):?\s*([A-Za-z][^0-9\n]{0,80}[0-9]+(?![0-9])[^\n]{0,80}?(?:of[ \t]+|/)[0-9]{4})'
       labels:
         - {text: "case no", specificity: 0.95}
     pattern:
@@ -432,7 +440,7 @@ fields:
       # In the first shape TYPE is W.P., WP(LODG), WPSR, CCC, MP, or up to two
       # capitalised words before Appeal, Suit, Petition, Application or Case.
       # Earliest match wins, and the header comes before any case it cites.
-      regex: '\b((?:W\.?[ \t]?P\.?(?:[ \t]?\([A-Z]+\))?|WPSR|CCC|MP|(?:[A-Z][A-Za-z]+[ \t]+){0,2}(?:APPEAL|SUIT|PETITION|APPLICATION|CASE|Appeal|Suit|Petition|Application|Case)(?:[ \t]*\([A-Z.]+\))?)[ \t]+(?:[Nn][Oo]\.?[ \t]*:?[ \t]*)?[0-9]+(?:[ \t]*\([A-Z-]+\))?[ \t]+(?:of|OF)[ \t]+[0-9]{4}|(?!NO\b)[A-Z][A-Z.]*(?:[ \t]*\([A-Z]+\))?[ \t]+[0-9]+/[0-9]{4})'
+      regex: '\b((?:W\.?[ \t]?P\.?(?:[ \t]?\([A-Z]+\))?|WPSR|CCC|MP|(?:[A-Z][A-Za-z]+[ \t]+){0,2}(?:APPEAL|SUIT|PETITION|APPLICATION|CASE|Appeal|Suit|Petition|Application|Case)(?:[ \t]*\([A-Z.]+\))?)[ \t]+(?:[Nn][Oo]\.?[ \t]*:?[ \t]*)?[0-9]+(?:[ \t]*\([A-Z-]+\))?[ \t]+(?:of|OF)[ \t]+[0-9]{4}|(?!NO\b)[A-Z][A-Z.]{0,30}(?:[ \t]*\([A-Z]+\))?[ \t]+[0-9]+/[0-9]{4})'
       confidence_unvalidated: 0.8
 
 # Options handed to the normalizers. Keeps vocabulary out of the code.

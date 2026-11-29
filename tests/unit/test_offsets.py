@@ -4,6 +4,10 @@ The whole contract rests on text.full[char_start:char_end] == value. If these
 fail, every downstream score is measuring the wrong span.
 """
 
+import re
+import time
+from dataclasses import replace
+
 import pytest
 
 from baseline.metadata import OffsetMismatch, extract_fields
@@ -148,6 +152,29 @@ def test_a_value_across_the_anchor_window_edge_is_read_whole(cfg):
     full = "Due Date:" + " " * 51 + "15/03/2025\n"
     fields, _ = extract_fields(full, [full], cfg, doc_class="invoice")
     assert [f.value for f in fields if f.field == "due_date"] == ["15/03/2025"]
+
+
+def test_a_label_followed_by_a_megabyte_without_a_value_reads_only_a_bounded_slice(cfg):
+    """Each label hit here has about 1 MB after it and no value; reading the rest per hit took hours."""
+    due = next(f for f in cfg.field_defs if f["name"] == "due_date")
+    one = replace(cfg, fields={**cfg.fields, "fields": [due], "templates": []})
+    full = "Due Date: n/a\n" * 75_000
+    start = time.perf_counter()
+    assert extract_fields(full, [full], one, doc_class="invoice") == ([], [])
+    assert time.perf_counter() - start < 10
+
+
+def test_every_field_regex_stays_fast_on_long_runs(cfg):
+    """Quantifiers over overlapping classes took seconds on 5,000 spaces, digits or "vs" words."""
+    texts = [" " * 5000, "1" * 5000, "a" * 5000, "A" + "1" * 5000, "A1 " * 1700, "a vs " * 1000, "1." * 2500]
+    keys = ("regex", "value_regex", "reject_before", "reject_after", "reject_value")
+    for fdef in cfg.field_defs:
+        for spec in (fdef.get("pattern") or {}, fdef.get("anchor") or {}):
+            for rx in (re.compile(spec[k], re.IGNORECASE) for k in keys if spec.get(k)):
+                for text in texts:
+                    start = time.perf_counter()
+                    list(rx.finditer(text))
+                    assert time.perf_counter() - start < 1.0, (fdef["name"], rx.pattern[:60])
 
 
 def test_empty_document_yields_no_fields_and_no_errors(cfg):

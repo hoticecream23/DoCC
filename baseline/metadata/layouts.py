@@ -20,6 +20,8 @@ LINE_START_CONFIDENCE = 0.9
 COMPLETE_CONFIDENCE = 0.85
 # Below the review workbook's HIGH-priority edge (0.7), so a phrase-only match is always reviewed.
 PHRASE_CONFIDENCE = 0.5
+# A value must start inside the anchor window; it may run this far past it, so the cut never ends it mid-token.
+WINDOW_MARGIN = 256
 # Right-to-left and left-to-right marks and embeddings; blanked (same length) before matching.
 MIN_HEADER_CELLS = 2  # a header row has at least two cells
 DIRECTION_MARKS = re.compile("[\u200e\u200f\u202a-\u202e]")
@@ -116,10 +118,17 @@ def label_patterns(spec: dict[str, Any]) -> list[re.Pattern[str]]:
     return [re.compile(p, re.IGNORECASE) for p in found]
 
 
-def _value_span(ctx: _Ctx, start: int, end: int) -> Span | None:
-    """Span of the value pattern's first match inside view[start:end] (group 1 when it has one)."""
+def _value_span(ctx: _Ctx, start: int, end: int, windowed: bool = False) -> Span | None:
+    """Span of the value pattern's first match inside view[start:end] (group 1 when it has one).
+
+    Windowed, the match must start within ctx.window of start and may run
+    WINDOW_MARGIN past it; a slice cut at the window lets $ or a lookahead
+    pass mid-token (15/03/2025 read as 15/03/20).
+    """
+    if windowed:
+        end = min(end, start + ctx.window + WINDOW_MARGIN)
     m = ctx.value_rx.search(ctx.view[start:end])
-    if not m:
+    if not m or (windowed and m.start() >= ctx.window):
         return None
     group = 1 if m.lastindex else 0
     return start + m.start(group), start + m.end(group)
@@ -210,7 +219,7 @@ def _header_hit(ctx: _Ctx, label: re.Match[str], line_start: int) -> Span | None
 
 def _next_line_hit(ctx: _Ctx, line_end: int) -> Span | None:
     start, end = _next_line(ctx.view, line_end)
-    span = _value_span(ctx, start, min(end, start + ctx.window))
+    span = _value_span(ctx, start, end, windowed=True)
     return span if span and not ctx.view[start : span[0]].strip() else None
 
 
@@ -226,7 +235,7 @@ def _line_hit(ctx: _Ctx, label: re.Match[str], line_start: int) -> list[Span] | 
         alone = _EMPTY_REST.match(ctx.view[line_start : label.start()])
         span = _next_line_hit(ctx, line_end) if ctx.next_line and alone else None
         return [span] if span else []
-    span = _value_span(ctx, label.end(), min(line_end, label.end() + ctx.window))
+    span = _value_span(ctx, label.end(), line_end, windowed=True)
     direct = span is not None and span[0] - label.end() <= 1 and not _WORD_AFTER.match(rest)
     if not (_SEPARATOR.match(rest) or direct):
         return None

@@ -149,11 +149,11 @@ def _anchor_hits(
     """Value matches near one label hit, after it and/or before it."""
     hits: list[_AnchorHit] = []
     if direction in ("after", "both"):
-        # Search to the end of the text and bound the match start only. A
-        # slice cut at the window lets $ or a lookahead pass mid-token
-        # (15/03/2025 read as 15/03/20). The slice still starts at label_end
-        # so a ^ in the value pattern anchors there.
-        match = value_rx.search(full[label_end:])
+        # Bound the match start by the window, and let the match run up to
+        # WINDOW_MARGIN past it: a slice cut at the window lets $ or a
+        # lookahead pass mid-token (15/03/2025 read as 15/03/20). The slice
+        # still starts at label_end so a ^ in the value pattern anchors there.
+        match = value_rx.search(full[label_end : label_end + window + layouts.WINDOW_MARGIN])
         if match and match.start() < window:
             s, e, val = _span_of(match)
             hits.append((label_end + s, label_end + e, val, s))
