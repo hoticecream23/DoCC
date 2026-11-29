@@ -84,7 +84,7 @@ def test_bad_content_length_is_400(base):
         conn.close()
 
 
-@pytest.mark.parametrize("name", ["NUL.txt", "com1.txt", "CON .txt", "x.txt:stream", "a<b.txt"])
+@pytest.mark.parametrize("name", ["NUL.txt", "com1.txt", "CON .txt", "x.txt:stream", "a<b.txt", " ", "x.txt."])
 def test_reserved_file_name_is_400(base, name):
     code, body = call(base + "/api/run?filename=" + urllib.parse.quote(name), b"Invoice No: 123")
     assert code == 400 and "invalid file name" in body["error"]

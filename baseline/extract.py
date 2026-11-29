@@ -364,16 +364,14 @@ def _add_ocr_page(
     res: ExtractionResult, pending: Future[OCRPage], native: str, pno: int, po: _PdfOpts, size: tuple[float, float]
 ) -> None:
     """Take a scanned page's OCR result; on failure keep its thin native text."""
+    # Build everything that can raise first, so the page is appended exactly once.
     try:
         ocr = pending.result()
-        res.pages.append(_sanitize_fixed_width(ocr.text))
-        res.page_methods.append(ExtractionMethod.OCR)
-        res.page_confidences.append(ocr_confidence(ocr.words))
-        res.page_sizes.append(size)
-        if po.capture:
-            # The pixmap is dpi/72 times the size of the page rect that
-            # went into page_sizes, so undo that before storing.
-            res.words.extend(_ocr_words(ocr.words, pno, po.dpi / PDF_POINTS_PER_INCH))
+        text = _sanitize_fixed_width(ocr.text)
+        conf = ocr_confidence(ocr.words)
+        # The pixmap is dpi/72 times the size of the page rect that
+        # went into page_sizes, so undo that before storing.
+        words = _ocr_words(ocr.words, pno, po.dpi / PDF_POINTS_PER_INCH) if po.capture else []
     except Exception as exc:  # noqa: BLE001 - PyMuPDF/PIL/tesseract vary; bad page keeps native text
         res.errors.append("ocr failed on page " + str(pno) + ": " + summarize_exception(exc))
         # Keep the thin native text rather than dropping the page entirely.
@@ -381,6 +379,12 @@ def _add_ocr_page(
         res.page_methods.append(ExtractionMethod.NATIVE if native.strip() else ExtractionMethod.NONE)
         res.page_confidences.append(po.native_conf if native.strip() else 0.0)
         res.page_sizes.append(size)
+    else:
+        res.pages.append(text)
+        res.page_methods.append(ExtractionMethod.OCR)
+        res.page_confidences.append(conf)
+        res.page_sizes.append(size)
+        res.words.extend(words)
 
 
 def _page_limit(cfg: Config, total: int, res: ExtractionResult) -> int:

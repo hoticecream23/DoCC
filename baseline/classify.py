@@ -94,8 +94,9 @@ def record_hash(path: str | Path) -> None:
 def load_verified(path: str | Path) -> Any:
     """Unpickle path only if its sha256 matches the manifest. Unpickling runs code.
 
-    Files with joblib array records go through joblib.load, whose pure-Python
-    unpickler takes seconds on large vocabularies; plain pickles load in C.
+    Plain pickles load in C. Compressed joblib files and files with joblib array
+    records go through joblib.load, whose pure-Python unpickler takes seconds
+    on large vocabularies.
 
     Args:
         path: Model file to load.
@@ -118,10 +119,10 @@ def load_verified(path: str | Path) -> Any:
     if got != want:
         raise ModelIntegrityError(f"model file {path} sha256 does not match {mf}, refusing to load")
     # unpickle the checked bytes, not a second read of the file;
-    # a stray match only costs speed: joblib.load reads plain pickles too
-    if b"NumpyArrayWrapper" in data:
-        return joblib.load(io.BytesIO(data))
-    return pickle.loads(data)
+    # a compressed joblib file has no pickle marker; joblib.load reads plain pickles too
+    if data.startswith(pickle.PROTO) and b"NumpyArrayWrapper" not in data:
+        return pickle.loads(data)
+    return joblib.load(io.BytesIO(data))
 
 
 def rule_scores(full: str, pages: list[str], cfg: Config) -> dict[str, float]:

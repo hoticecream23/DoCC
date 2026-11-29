@@ -125,7 +125,13 @@ def _page(i: int, png: bytes, w: int, h: int) -> PageImage:
 
 
 def _safe_name(name: str) -> str:
-    bad = ".." in name or name.startswith(".") or not SAFE_NAME_RE.fullmatch(name) or DEVICE_NAME_RE.fullmatch(name)
+    bad = (
+        ".." in name
+        or name.startswith(".")
+        or name != name.rstrip(" .")  # Windows strips trailing spaces and dots
+        or not SAFE_NAME_RE.fullmatch(name)
+        or DEVICE_NAME_RE.fullmatch(name)
+    )
     if bad:
         raise BadInput(f"invalid file name: {name!r}")
     return name

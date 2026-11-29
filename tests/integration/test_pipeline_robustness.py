@@ -70,3 +70,28 @@ def test_page_lists_stay_in_step_when_page_two_raises(cfg, tmp_path, monkeypatch
     res = extract_mod.extract(pdf, cfg)
     assert res.errors
     assert len(res.page_sizes) == len(res.pages) == len(res.page_methods) == len(res.page_confidences)
+
+
+def test_a_raise_in_ocr_word_capture_keeps_the_page_once(cfg, tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    from baseline.ocr import OCRPage
+
+    pdf = tmp_path / "scan.pdf"
+    with fitz.open() as doc:
+        doc.new_page()  # no text layer, so the page goes to OCR
+        doc.save(pdf)
+
+    def done(*args, **kwargs):
+        f: Future[OCRPage] = Future()
+        f.set_result(OCRPage(text="SCANNED TEXT", words=[]))
+        return f
+
+    def boom(*args, **kwargs):
+        raise ValueError("bad word box")
+
+    monkeypatch.setattr(extract_mod, "_submit_ocr", done)
+    monkeypatch.setattr(extract_mod, "_ocr_words", boom)
+    res = extract_mod.extract(pdf, cfg)
+    assert res.errors
+    assert len(res.pages) == len(res.page_sizes) == len(res.page_methods) == len(res.page_confidences) == 1

@@ -86,15 +86,15 @@ def test_a_state_write_that_keeps_failing_marks_the_job_failed_in_memory():
     assert (job.state, job.error) == ("failed", JOB_STATE_ERROR)
 
 
-def test_jobs_lost_to_failed_state_writes_are_capped_oldest_first():
+def test_every_job_lost_to_failed_state_writes_reads_failed_not_the_stale_store_state():
     class AlwaysFails(InMemoryJobStore):
         def set_running(self, job_id):
             raise sqlite3.OperationalError("database is locked")
 
-    runner = JobRunner(AlwaysFails(), max_lost=2)
+    runner = JobRunner(AlwaysFails())
     ids = [runner.submit(lambda: RECORD) for _ in range(3)]
     runner.shutdown()
-    assert list(runner._lost) == ids[1:] and runner.get(ids[0]).state == "queued"
+    assert [runner.get(i).state for i in ids] == ["failed"] * 3
 
 
 def test_a_failed_running_write_releases_the_queue_slot():

@@ -80,23 +80,29 @@ def _without_timings(path):
 
 
 def test_four_workers_write_what_one_writes_in_less_time(corpus, tmp_path):
+    import shutil
     import time
 
     from baseline.config import load_config
     from cascade.cli import main
 
+    docs = tmp_path / "in"
+    docs.mkdir()
+    for name in ("contract.txt", "id_card.txt", "receipt.txt", "purchase_order.pdf"):
+        shutil.copy(corpus / name, docs / name)
     names = [f["name"] for f in load_config(ROOT / "config").field_defs]
     answer = chat(json.dumps({"class": "unknown", "fields": {n: [] for n in names}}))
     took = {}
-    # Four first, so a cold first run (imports, model load) counts against it; a 1 s answer outweighs that.
-    with serve([(200, answer, 1.0, None)]) as (url, _):
+    # Four first, so a cold first run counts against it. --root with no models skips the model load.
+    with serve([(200, answer, 0.3, None)]) as (url, _):
         for n in (4, 1):
             out = tmp_path / f"w{n}" / "out.jsonl"
-            args = ["--config", str(ROOT / "config"), "run", "--input", str(corpus), "--output", str(out)]
+            args = ["--config", str(ROOT / "config"), "--root", str(tmp_path), "run", "--input", str(docs)]
             t0 = time.perf_counter()
-            assert main([*args, "--model", "m", "--base-url", url, "--workers", str(n)]) == 0
+            assert main([*args, "--output", str(out), "--model", "m", "--base-url", url, "--workers", str(n)]) == 0
             took[n] = time.perf_counter() - t0
     print(f"workers 1: {took[1]:.2f} s, workers 4: {took[4]:.2f} s")
     for name in ("out.jsonl", "out.jsonl.provenance"):
         assert _without_timings(tmp_path / "w4" / name) == _without_timings(tmp_path / "w1" / name)
-    assert took[4] < took[1]
+    # Loose, for a busy shared CI runner: four overlapped answers against four in a row.
+    assert took[4] < 0.75 * took[1]

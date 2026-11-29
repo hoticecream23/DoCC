@@ -73,3 +73,13 @@ def test_joblib_classifier_still_loads(tmp_path):
     joblib.dump(classify.build_estimator(3).fit(TEXTS, LABELS), f)
     classify.record_hash(f)
     assert classify.load_model(f.parent).labels == ["invoice", "salary_slip"]
+
+
+def test_compressed_joblib_classifier_loads(tmp_path):
+    import joblib
+
+    f = tmp_path / "models" / "classifier" / classify.MODEL_FILE
+    f.parent.mkdir(parents=True)
+    joblib.dump(classify.build_estimator(3).fit(TEXTS, LABELS), f, compress=3)
+    classify.record_hash(f)
+    assert classify.load_model(f.parent).labels == ["invoice", "salary_slip"]
