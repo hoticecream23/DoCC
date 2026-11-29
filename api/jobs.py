@@ -366,9 +366,19 @@ class SqliteJobStore:
 class JobRunner:
     """Runs jobs on a thread pool and records their state in a JobStore."""
 
-    def __init__(self, store: JobStore, workers: int = DEFAULT_WORKERS, max_pending: int = MAX_PENDING_JOBS) -> None:
+    def __init__(
+        self,
+        store: JobStore,
+        workers: int = DEFAULT_WORKERS,
+        max_pending: int = MAX_PENDING_JOBS,
+        max_lost: int = MAX_FINISHED_JOBS,
+    ) -> None:
         self.store = store
+        # Jobs whose state could not be saved, kept like finished jobs: the oldest go first.
         self._lost: dict[str, Job] = {}
+        self._lost_order: deque[str] = deque()
+        self._max_lost = max_lost
+        self._lost_lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(max_pending)
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="docc-job")
 
@@ -436,7 +446,11 @@ class JobRunner:
             except sqlite3.Error as exc:
                 extra = {"job_id": job_id, "attempt": attempt, "error": summarize_exception(exc)}
                 log.warning("job state write failed", extra=extra)
-        self._lost[job_id] = Job(job_id=job_id, state="failed", error=JOB_STATE_ERROR)
+        with self._lost_lock:
+            self._lost[job_id] = Job(job_id=job_id, state="failed", error=JOB_STATE_ERROR)
+            self._lost_order.append(job_id)
+            while len(self._lost_order) > self._max_lost:
+                del self._lost[self._lost_order.popleft()]
         log.error("job state not saved, marked failed in memory", extra={"job_id": job_id})
         return False
 

@@ -582,14 +582,15 @@ def export_jsonl(conn: sqlite3.Connection, out_path: str | Path, cabinet_id: str
     if cabinet_id is not None:
         sql += " WHERE cabinet_id = ?"
         params = (cabinet_id,)
-    rows = conn.execute(sql + " ORDER BY doc_id", params).fetchall()
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
     with atomic_open(out, newline="\n") as fh:
-        for row in rows:
+        for row in conn.execute(sql + " ORDER BY doc_id", params):  # one row in memory at a time
             fh.write(row["record_json"] + "\n")
-    log.info("db export done", extra={"output": str(out), "documents": len(rows), "cabinet_id": cabinet_id})
-    return len(rows)
+            count += 1
+    log.info("db export done", extra={"output": str(out), "documents": count, "cabinet_id": cabinet_id})
+    return count
 
 
 def list_documents(
@@ -614,11 +615,15 @@ def list_documents(
     Returns:
         One dict per document, keyed by column name.
     """
-    # Columns are a module constant and every value is bound, so this is not injectable.
-    sql = "SELECT " + _DOC_COLUMNS + " FROM documents WHERE (? IS NULL OR cabinet_id = ?)"  # nosec B608
-    sql += " AND (? IS NULL OR routing_status = ?) AND (? IS NULL OR case_id = ?) ORDER BY doc_id LIMIT ? OFFSET ?"
-    params = [cabinet_id, cabinet_id, routing_status, routing_status, case_id, case_id, limit, offset]
-    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+    # Only the filters set: "? IS NULL OR col = ?" stops SQLite using the documents_cabinet index.
+    # Column names are literals here and every value is bound, so this is not injectable.
+    filters = (("cabinet_id", cabinet_id), ("routing_status", routing_status), ("case_id", case_id))
+    where = [(f"{c} = ?", v) for c, v in filters if v is not None]
+    sql = "SELECT " + _DOC_COLUMNS + " FROM documents"  # nosec B608
+    if where:
+        sql += " WHERE " + " AND ".join(clause for clause, _ in where)
+    params = [v for _, v in where] + [limit, offset]
+    return [dict(r) for r in conn.execute(sql + " ORDER BY doc_id LIMIT ? OFFSET ?", params).fetchall()]
 
 
 def get_document(conn: sqlite3.Connection, doc_id: str) -> DocumentRecord | None:

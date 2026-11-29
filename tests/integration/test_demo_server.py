@@ -1,9 +1,11 @@
 import base64
+import http.client
 import json
 import shutil
 import socket
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -68,6 +70,33 @@ def test_run_rejects_traversal(base):
 def test_run_upload_txt(base):
     code, body = call(base + "/api/run?filename=x.txt", b"Invoice No: 123\nTotal: 50.00 USD\n")
     assert code == 200 and body["pages"] == []
+
+
+def test_bad_content_length_is_400(base):
+    conn = http.client.HTTPConnection(base.removeprefix("http://"), timeout=10)
+    try:
+        conn.putrequest("POST", "/api/run?filename=x.txt")
+        conn.putheader("Content-Length", "abc")
+        conn.endheaders()
+        r = conn.getresponse()
+        assert r.status == 400 and "Content-Length" in json.loads(r.read())["error"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("name", ["NUL.txt", "com1.txt", "CON .txt", "x.txt:stream", "a<b.txt"])
+def test_reserved_file_name_is_400(base, name):
+    code, body = call(base + "/api/run?filename=" + urllib.parse.quote(name), b"Invoice No: 123")
+    assert code == 400 and "invalid file name" in body["error"]
+
+
+def test_a_half_sent_body_times_out_with_400(base, monkeypatch):
+    monkeypatch.setattr(server.Handler, "timeout", 0.2)
+    port = int(base.rsplit(":", 1)[1])
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        head = f"POST /api/run?filename=x.txt HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 100\r\n\r\n"
+        s.sendall(head.encode("ascii") + b"Invoice")
+        assert s.makefile("rb").readline().split()[1] == b"400"
 
 
 def test_foreign_host_rejected(base):

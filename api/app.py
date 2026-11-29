@@ -46,7 +46,7 @@ from fastapi import APIRouter, FastAPI, Form, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from api.jobs import DEFAULT_WORKERS, Busy, InMemoryJobStore, Job, JobRunner, SqliteJobStore
+from api.jobs import DEFAULT_WORKERS, MAX_PENDING_JOBS, Busy, InMemoryJobStore, Job, JobRunner, SqliteJobStore
 from baseline import db, db_registry
 from baseline.config import DEFAULT_DB_NAME, Config, load_config
 from baseline.errors import (
@@ -359,6 +359,8 @@ CabinetForm = Annotated[str | None, Form()]
 
 def _routes(api: ApiState) -> APIRouter:
     router = APIRouter(prefix=PREFIX)
+    # Sync calls held at once, the same cap as the job queue; one more answers 503 with Retry-After.
+    sync_slots = threading.BoundedSemaphore(MAX_PENDING_JOBS)
 
     @router.get("/health")
     def health() -> dict[str, bool | str]:
@@ -366,15 +368,20 @@ def _routes(api: ApiState) -> APIRouter:
 
     @router.post("/documents/process", response_model=DocumentRecord)
     def process(file: UploadFile, cabinet_id: CabinetForm = None) -> DocumentRecord:
-        cabinet = api.cabinet(cabinet_id)
-        path, name = api.save(file)
+        if not sync_slots.acquire(blocking=False):
+            raise Busy("too many documents in process; retry later")
         try:
-            record, _ = process_document(path, api.cfg, api.models, cabinet)
+            cabinet = api.cabinet(cabinet_id)
+            path, name = api.save(file)
+            try:
+                record, _ = process_document(path, api.cfg, api.models, cabinet)
+            finally:
+                _discard(path)
+            record = _cleaned(record, path, name)
+            api.persist(record)
+            return record
         finally:
-            _discard(path)
-        record = _cleaned(record, path, name)
-        api.persist(record)
-        return record
+            sync_slots.release()
 
     @router.post("/documents/process_async", status_code=status.HTTP_202_ACCEPTED)
     def process_async(file: UploadFile, cabinet_id: CabinetForm = None) -> dict[str, str]:

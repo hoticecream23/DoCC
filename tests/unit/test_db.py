@@ -1,6 +1,7 @@
 """SQLite store: schema, upsert, import/export round trip, cabinet filter."""
 
 import json
+import sqlite3
 from contextlib import closing
 
 import pytest
@@ -118,6 +119,56 @@ def test_list_documents_filters_by_cabinet(conn):
     db.upsert_document(conn, _record("bbbbbbbbbbbbbbbb", cabinet="y", label="receipt"))
     rows = db.list_documents(conn, cabinet_id="y")
     assert [(r["doc_id"], r["doc_type"]) for r in rows] == [("bbbbbbbbbbbbbbbb", "receipt")]
+
+
+class _Explain(sqlite3.Connection):
+    """Runs every statement as EXPLAIN QUERY PLAN, so a store function returns its own plan."""
+
+    def execute(self, sql, params=()):
+        return super().execute("EXPLAIN QUERY PLAN " + sql, params)
+
+
+class _NoFetchall(sqlite3.Cursor):
+    def fetchall(self):
+        raise AssertionError("fetchall loads every row into memory")
+
+
+class _Streaming(sqlite3.Connection):
+    def execute(self, sql, params=()):
+        return self.cursor(_NoFetchall).execute(sql, params)
+
+
+def _open(path, factory):
+    c = sqlite3.connect(path, factory=factory)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def test_list_documents_by_cabinet_searches_the_cabinet_index(tmp_path):
+    db.connect(tmp_path / "s.sqlite").close()
+    with closing(_open(tmp_path / "s.sqlite", _Explain)) as c:
+        plan = " ".join(r["detail"] for r in db.list_documents(c, cabinet_id="x"))
+        both = " ".join(r["detail"] for r in db.list_documents(c, cabinet_id="x", routing_status="auto"))
+    assert "USING INDEX documents_cabinet (cabinet_id=?)" in plan and "SCAN" not in both
+
+
+def test_list_documents_combines_every_filter_that_is_set(conn):
+    db.upsert_document(conn, _record("aaaaaaaaaaaaaaaa", cabinet="x"))
+    db.upsert_document(conn, _record("bbbbbbbbbbbbbbbb", cabinet="y"))
+    routing = db.list_documents(conn)[0]["routing_status"]
+    assert len(db.list_documents(conn)) == 2
+    assert [r["doc_id"] for r in db.list_documents(conn, "y", routing_status=routing)] == ["bbbbbbbbbbbbbbbb"]
+    assert db.list_documents(conn, "y", routing_status=routing, case_id="none") == []
+
+
+def test_export_iterates_the_cursor(tmp_path):
+    path = tmp_path / "s.sqlite"
+    with closing(db.connect(path)) as c:
+        db.upsert_document(c, _record("aaaaaaaaaaaaaaaa"))
+        db.upsert_document(c, _record("bbbbbbbbbbbbbbbb"))
+    with closing(_open(path, _Streaming)) as c:
+        assert db.export_jsonl(c, tmp_path / "out.jsonl") == 2
+    assert len((tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()) == 2
 
 
 def test_old_jsonl_without_cabinet_id_imports_as_default(conn, tmp_path):

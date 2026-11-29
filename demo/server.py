@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -37,6 +38,13 @@ MAX_PAGES = 20
 PAGE_DPI = 110
 PROBE_TIMEOUT_S = 2
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+REQUEST_TIMEOUT_S = 30  # per socket read or write: a half-sent body cannot hold a thread forever
+# The characters api/app.py SAFE_FILENAME_RE refuses. The demo also writes the upload under
+# the client's name, so Windows device names (NUL.pdf is the NUL device) are refused too.
+SAFE_NAME_RE = re.compile(r'[^<>:"/\\|?*\x00-\x1f\x7f]+')
+DEVICE_NAME_RE = re.compile(
+    r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9\u00b9\u00b2\u00b3]|LPT[0-9\u00b9\u00b2\u00b3]) *(\..*)?", re.IGNORECASE
+)
 
 HTTP_OK = 200
 HTTP_BAD_REQUEST = 400
@@ -117,7 +125,8 @@ def _page(i: int, png: bytes, w: int, h: int) -> PageImage:
 
 
 def _safe_name(name: str) -> str:
-    if not name or "/" in name or "\\" in name or ".." in name or name.startswith("."):
+    bad = ".." in name or name.startswith(".") or not SAFE_NAME_RE.fullmatch(name) or DEVICE_NAME_RE.fullmatch(name)
+    if bad:
         raise BadInput(f"invalid file name: {name!r}")
     return name
 
@@ -207,6 +216,7 @@ class Handler(BaseHTTPRequestHandler):
     """Routes for the demo page and its JSON API."""
 
     server: DemoServer
+    timeout = REQUEST_TIMEOUT_S
 
     def _send(self, code: int, body: bytes, ctype: str = "application/json") -> None:
         self.send_response(code)
@@ -304,7 +314,10 @@ class Handler(BaseHTTPRequestHandler):
         if "filename" not in query:
             raise BadInput("pass ?corpus=<name> or ?filename=<name>")
         name = _safe_name(Path(query["filename"].replace("\\", "/")).name)
-        size = int(self.headers.get("Content-Length") or 0)
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise BadInput("bad Content-Length header") from None
         if size > MAX_BYTES:
             self._json(HTTP_TOO_LARGE, {"error": "file larger than 25 MB"})
             return None
@@ -312,7 +325,10 @@ class Handler(BaseHTTPRequestHandler):
             raise BadInput("empty request body")
         tmp.append(tempfile.mkdtemp(prefix="docc_demo_"))
         target = Path(tmp[0]) / name
-        target.write_bytes(self.rfile.read(size))
+        try:
+            target.write_bytes(self.rfile.read(size))
+        except TimeoutError:
+            raise BadInput("request body not received in time") from None
         return target
 
     def log_message(self, fmt: str, *args: Any) -> None:

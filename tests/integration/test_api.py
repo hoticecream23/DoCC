@@ -1,6 +1,7 @@
 """The FastAPI shell over the synthetic corpus, with no models/ directory (as on CI)."""
 
 import json
+import threading
 import time
 from contextlib import closing
 
@@ -73,6 +74,29 @@ def test_process_async_without_a_model_is_503(client):
         pytest.skip("cascade.yaml sets a model")
     r = _upload(client, "process_async", "x.txt", b"Invoice No: 123")
     assert r.status_code == 503 and "DOCC_VLM_MODEL" in r.json()["error"]
+
+
+def test_sync_process_over_the_cap_is_503_with_retry_after(cfg, tmp_path, monkeypatch):
+    real, entered, release = api_app.process_document, threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.set()
+        release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(api_app, "MAX_PENDING_JOBS", 1)
+    monkeypatch.setattr(api_app, "process_document", slow)
+    first = []
+    with _client(cfg, tmp_path, monkeypatch) as c:
+        t = threading.Thread(target=lambda: first.append(_upload(c, "process", "a.txt", b"Invoice No: 1")))
+        t.start()
+        assert entered.wait(10)
+        busy = _upload(c, "process", "b.txt", b"Invoice No: 2")
+        release.set()
+        t.join(10)
+        again = _upload(c, "process", "c.txt", b"Invoice No: 3")
+    assert busy.status_code == 503 and busy.headers["Retry-After"] == str(api_app.RETRY_AFTER_S)
+    assert first[0].status_code == 200 and again.status_code == 200
 
 
 def test_unknown_job_is_404(client):
