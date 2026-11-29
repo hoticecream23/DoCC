@@ -253,19 +253,22 @@ def build_messages(
     ]
 
 
-def parse_answer(content: str, cfg: Config) -> VLMAnswer:
+def parse_answer(content: str, cfg: Config, finish_reason: str | None = None) -> VLMAnswer:
     """Parse and check the model's answer.
 
     Args:
         content: The raw message content from the server.
         cfg: The loaded config, for the declared classes and fields.
+        finish_reason: The server's finish reason; "length" means the answer was cut.
 
     Returns:
         The answer, with blank and repeated values removed.
 
     Raises:
-        VLMOutputError: The answer is not JSON or not the declared shape.
+        VLMOutputError: The answer was truncated, or is not JSON or not the declared shape.
     """
+    if finish_reason == "length":
+        raise VLMOutputError("answer was truncated at max_tokens (finish_reason length)")
     try:
         data = json.loads(content)
     except json.JSONDecodeError as exc:

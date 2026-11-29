@@ -205,6 +205,36 @@ def test_a_400_is_retried_once_with_half_the_pages(corpus, cfg, ccfg):
     assert r.provenance["reduced_pages"] == max(1, ccfg.render.max_pages // 2)
 
 
+@pytest.mark.parametrize(("max_pages", "replies"), [(1, []), (2, [(400, '{"error": "context"}', 0, None)])])
+def test_values_on_pages_not_sent_ground_only_in_the_pages_sent(corpus, cfg, ccfg, max_pages, replies):
+    from vlm_stub import chat, serve
+
+    from cascade.prompt import response_schema
+    from cascade.runner import process_document
+
+    page_two = {"total_amount": ["11,800.00"], "account_number": ["502010123456789"]}
+    names = response_schema(cfg)["properties"]["fields"]["required"]
+    ok = chat(json.dumps({"class": "invoice", "fields": {n: page_two.get(n, []) for n in names}}))
+    small = ccfg.model_copy(update={"render": ccfg.render.model_copy(update={"max_pages": max_pages})})
+    with serve([*replies, (200, ok, 0, None)]) as (url, _):
+        r = process_document(corpus / "invoice_native.pdf", cfg, small, _stub_client(url))
+    assert r.provenance["pages_sent"] == 1
+    outcomes = {p["field"]: p["outcome"] for p in r.provenance["fields"] if "vlm_value" in p}
+    assert outcomes == {"total_amount": "not_sent", "account_number": "not_sent"}
+    assert not [m for m in r.record.metadata if m.method is MetadataMethod.VLM_RULE_AGREE]
+
+
+def test_an_answer_cut_at_max_tokens_falls_back_with_a_truncation_error(corpus, cfg, ccfg):
+    from vlm_stub import chat, serve
+
+    from cascade.runner import process_document
+
+    with serve([(200, chat('{"class": "invoice", "fields": {"gstin": ["27AAP', finish="length"), 0, None)]) as (url, _):
+        r = process_document(corpus / "invoice_native.pdf", cfg, ccfg, _stub_client(url))
+    assert r.provenance["fallback"] is True and r.provenance["finish_reason"] == "length"
+    assert any("VLMOutputError" in e and "truncated at max_tokens" in e for e in r.record.diagnostics.errors)
+
+
 def test_a_second_400_falls_back(corpus, cfg, ccfg):
     from vlm_stub import serve
 

@@ -217,6 +217,12 @@ def _record_plan(prov: Provenance, plan: TextPlan) -> None:
     prov["text_truncated"], prov["text_chars_sent"] = plan.truncated, plan.chars
 
 
+def _first_pages(pages: list[str], n: int) -> TextPlan:
+    """The plan of an image-mode request: the first n pages in full, the rest not sent."""
+    kept = [len(p) if i < n else 0 for i, p in enumerate(pages)]
+    return TextPlan(kept, list(range(min(n, len(pages)))), sum(kept) < sum(map(len, pages)), sum(kept))
+
+
 def _ask_text(
     base: DocumentRecord, cfg: Config, ccfg: CascadeConfig, backend: Backend, prov: Provenance, timed: _Timer
 ) -> tuple[VLMReply, TextPlan]:
@@ -249,10 +255,10 @@ def _ask_model(
     backend: Backend,
     prov: Provenance,
     timed: _Timer,
-) -> tuple[VLMReply, TextPlan | None]:
+) -> tuple[VLMReply, TextPlan]:
     """Render the pages and ask the model, once more with half the pages on a 400.
 
-    Returns the reply, and in text mode the plan of the page text actually sent.
+    Returns the reply and the plan of the pages actually sent.
     """
     if ccfg.vlm.input == "text":  # a text-only model gets the page text alone
         return _ask_text(base, cfg, ccfg, backend, prov, timed)
@@ -265,7 +271,7 @@ def _ask_model(
         raise ValueError("nothing to send: no page image and no text")
     messages = build_messages(cfg, sent, images, r.max_text_chars)
     try:
-        return timed("vlm", lambda: backend.complete(messages, response_schema(cfg))), None
+        reply = timed("vlm", lambda: backend.complete(messages, response_schema(cfg)))
     except VLMBadRequest:
         # ponytail: one retry with half the page budget for a context overflow;
         # a one page document is resent as is, downscale images if that keeps failing.
@@ -273,7 +279,8 @@ def _ask_model(
         sent, images = sent[:n], images[:n]
         prov["reduced_pages"], prov["pages_sent"], prov["images_sent"] = n, len(sent), len(images)
         retry = build_messages(cfg, sent, images, r.max_text_chars)
-        return timed("vlm", lambda: backend.complete(retry, response_schema(cfg))), None
+        reply = timed("vlm", lambda: backend.complete(retry, response_schema(cfg)))
+    return reply, _first_pages(base.text.pages, len(sent))
 
 
 def _decide(
@@ -366,10 +373,11 @@ def process_document(
     try:
         reply, plan = _ask_model(p, base, cfg, ccfg, backend, prov, timed)
         prov["model"], prov["finish_reason"], prov["raw"] = reply.model, reply.finish_reason, reply.content
-        answer = parse_answer(reply.content, cfg)
+        answer = parse_answer(reply.content, cfg, reply.finish_reason)
         decision, unseen = timed("decide", lambda: _decide(base, sidecar, cfg, ccfg, answer, plan))
         meta, problems = _drop_bad_offsets(decision.metadata, base.text.full)
-        notes = _page_notes(base, plan, prov) + [f"cascade: {f} value is only in text not sent" for f in unseen]
+        notes = _page_notes(base, plan if ccfg.vlm.input == "text" else None, prov)
+        notes += [f"cascade: {f} value is only in text not sent" for f in unseen]
         facts = baseline_pipeline.tag_facts(base.text, base.diagnostics.page_count, base.diagnostics.is_scanned)
         tags = apply_tags(base.text.full, base.text.pages, cfg, meta, facts, models.tagger if models else None)
     except Exception as exc:  # noqa: BLE001 - any cascade failure falls back to the baseline; _fallback logs it
