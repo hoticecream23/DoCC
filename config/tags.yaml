@@ -78,7 +78,7 @@ tags:
     patterns: []
 
 # Derived tags. Conditions read the metadata output or document level facts.
-# Metadata condition keys: field, present, validated, min_confidence, value_matches
+# Metadata condition keys: field (must be present), validated, min_confidence, value_matches
 # Document condition keys:  doc (page_count | extraction_confidence | is_scanned
 #                                | char_count | method), gt, lt, gte, lte, eq
 derived:
@@ -97,12 +97,12 @@ derived:
     confidence: 0.97
     any_of:
       - {field: ifsc, validated: true}
-      - {field: account_number, present: true, min_confidence: 0.7}
+      - {field: account_number, min_confidence: 0.7}
 
   - tag: payment_pending
     confidence: 0.8
     all_of:
-      - {field: due_date, present: true}
+      - {field: due_date}
 
   - tag: card_data_present
     confidence: 0.99

@@ -6,8 +6,8 @@ Owner document. Plans and status logs: PLAN-cascade.md, PLAN-round1.md, PLAN-rou
 
 | Metric | Before (start of 2026-11-05) | After | Where |
 | --- | --- | --- | --- |
-| Cascade vs baseline, 20 reviewed docs, classification macro F1 | .811 vs .953 (old notes: .758 vs .953) | .811 vs .953, coverage .75 vs 1.00 | PLAN-cascade.md |
-| Cascade vs baseline, 20 docs, metadata on gold-covered fields | .560 vs .552 (looked like a drop) | .560 vs .595 | K2, R2-2 |
+| Baseline vs cascade, 20 reviewed docs, classification macro F1 | .811 vs .971, coverage .75 vs .95 (old notes: .758 vs .953) | .811 vs .953, coverage .75 vs 1.00 | PLAN-cascade.md |
+| Baseline vs cascade, 20 docs, metadata on gold-covered fields | .560 vs .552 (looked like a drop) | .560 vs .595 | K2, R2-2 |
 | Cascade fallbacks on 20 docs | 2 | 0 | K4, R2-2 |
 | SROIE classification accuracy (361 public receipts) | .033 | .958, coverage .997 | R1-7, R2-1 |
 | Client set (112 docs) macro F1 / coverage | .765 / .911 | .795 / .920 (rules), .816 / .955 (CV with retrained model) | R2-1, R2-3 |

@@ -31,6 +31,8 @@ build-backend = "setuptools.build_meta"
 testpaths = ["tests"]
 addopts = "-q --cov=baseline --cov=cascade --cov=demo --cov=api --cov-report=term-missing:skip-covered"
 markers = ["integration: end-to-end runs over the corpus, a server or the VLM stub"]
+# Per-test ceiling (pytest-timeout, a dev extra) so a hung OCR or server test fails instead of stalling CI.
+timeout = 300
 
 [tool.coverage.report]
 fail_under = 85
