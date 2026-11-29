@@ -23,7 +23,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ..clientpack import ClientPack, ManifestRow, load_pack
-from ..clientpack_rules import norm
+from ..clientpack_rules import fold, norm
 from .client_report import MIN_CONTAINED_CHARS
 from .client_report import _pct as _pct  # re-exported for existing callers
 from .client_report import render_client_report as render_client_report
@@ -125,9 +125,10 @@ def canon_key(value: str) -> str:
 
 
 def loose_key(value: str) -> str:
-    """Key form for the loose match: norm with every space removed.
+    """Key form for the loose match: canon_key folded, with every space and punctuation mark removed.
 
     Case, spaces, punctuation, Arabic spelling variants and the script of the digits are ignored.
+    Built on canon_key, so every exact match is also a loose match.
 
     Args:
         value: A key value.
@@ -135,7 +136,7 @@ def loose_key(value: str) -> str:
     Returns:
         Letters and digits only.
     """
-    return norm(value).replace(" ", "")
+    return fold(canon_key(value)).replace(" ", "")
 
 
 def _defloat(value: str) -> str:
@@ -154,11 +155,11 @@ def contained(gold: str, value: str) -> bool:
     Returns:
         True when the gold's tokens appear in order with no letter or digit on either side.
     """
-    tokens = norm(gold).split()
+    tokens = fold(gold).split()
     if not tokens:
         return False
     pattern = r"(?<![^\W_])" + r"[\W_]*".join(map(re.escape, tokens)) + r"(?![^\W_])"
-    return re.search(pattern, norm(value)) is not None
+    return re.search(pattern, fold(value)) is not None
 
 
 def _values(field: dict[str, Any]) -> list[str]:

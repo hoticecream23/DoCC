@@ -12,7 +12,7 @@ import yaml
 from baseline.cli import main
 from baseline.clientpack import ClientPackError, load_pack, materialize
 from baseline.clientpack_build import build_pack
-from baseline.clientpack_rules import field_origin, key_gold, match_label, parse_dtype, parse_role
+from baseline.clientpack_rules import field_origin, key_gold, match_label, norm, parse_dtype, parse_role
 
 INVENTORY = """cabinet,folder,name,ext,size_kb,pages,in_zip,kind
 Acme,Acme/Payment Voucher,PV-14380.pdf,.pdf,120,1,,document
@@ -101,6 +101,17 @@ def test_label_prefix_matches_alias():
 
 def test_label_token_subset_matches():
     assert match_label("Note Delivery", TYPES).target == "Delivery Note - Yellow"
+
+
+def test_an_english_label_matches_a_bilingual_type_name():
+    assert match_label("Purchase Invoice", ["Purchase Invoice / فاتورة شراء", "Delivery Note"]).target == (
+        "Purchase Invoice / فاتورة شراء"
+    )
+
+
+def test_arabic_only_names_stay_distinct_and_non_empty():
+    names = [norm("رقم الفاتورة"), norm("التاريخ"), norm("فاتورة شراء")]
+    assert all(names) and len(set(names)) == len(names)
 
 
 def test_label_matching_several_types_is_ambiguous():
@@ -195,6 +206,7 @@ def test_field_origin_rules():
     assert field_origin("Vendor Name", "Required", {"db_field": "NAME"}, "required") == "erp"
     assert field_origin("PV No", "Key", {"db_field": "PVNO"}, "key") == "document"
     assert field_origin("Box No", "Required", {}, "required") == "manual"
+    assert field_origin("Year / السنة", "Required", {}, "required") == "manual"
 
 
 def test_fields_yaml_records_roles_and_origins(pack: Path):

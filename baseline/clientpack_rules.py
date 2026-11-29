@@ -83,7 +83,7 @@ OPERATIONAL_PHRASE = re.compile(
 ERP_METHOD_MARK = "autofil"  # "Autofil(DB)", the client's spelling
 INDEXING_METHOD_KEY = "indexing method"
 DB_FIELD_KEY = "db_field"
-# Arabic spellings folded by norm: hamza and wasla alefs to bare alef, alef maqsura to ya, ta marbuta to ha,
+# Arabic spellings folded by fold: hamza and wasla alefs to bare alef, alef maqsura to ya, ta marbuta to ha,
 # Arabic-Indic and Extended Arabic-Indic digits to 0-9; harakat, superscript alef and tatweel dropped.
 ARABIC_FOLD = str.maketrans(
     "أإآٱىة" + "".join(map(chr, [*range(0x0660, 0x066A), *range(0x06F0, 0x06FA)])),
@@ -92,17 +92,32 @@ ARABIC_FOLD = str.maketrans(
 )
 
 
-def norm(text: str) -> str:
+def fold(text: str) -> str:
     """NFKC, case folded, Arabic spelling folded, punctuation to spaces, whitespace collapsed.
 
     Args:
-        text: Any label, type name, field name or key value.
+        text: A key value, or an Arabic-only name.
+
+    Returns:
+        The folded form; "رقم ٤٥" -> "رقم 45".
+    """
+    folded = unicodedata.normalize("NFKC", text).casefold().translate(ARABIC_FOLD)
+    return " ".join(re.sub(r"[\W_]+", " ", folded).split())
+
+
+def norm(text: str) -> str:
+    """ASCII letters and digits lower-cased, the rest to spaces; fold when no ASCII letter or digit is left.
+
+    A bilingual name keeps only its English half, so "Year / السنة" still matches "Year";
+    an Arabic-only name keeps its own folded form instead of collapsing to "".
+
+    Args:
+        text: Any label, type name or field name.
 
     Returns:
         The normalised form; "Delivery Note - Yellow" -> "delivery note yellow", "رقم ٤٥" -> "رقم 45".
     """
-    folded = unicodedata.normalize("NFKC", text).casefold().translate(ARABIC_FOLD)
-    return " ".join(re.sub(r"[\W_]+", " ", folded).split())
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split()) or fold(text)
 
 
 def compact(text: str) -> str:

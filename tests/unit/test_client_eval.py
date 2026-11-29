@@ -450,6 +450,15 @@ def test_loose_key_reads_arabic_indic_digits_as_ascii(digits: str):
     assert loose_key(f"فاتورة {digits}") == loose_key("فاتورة-4502")
 
 
+# SS plus a combining acute against sharp s plus one: equal when case folded first, not when NFKC runs first.
+@pytest.mark.parametrize(
+    ("gold", "value"), [("INV-SS\u0301-12", "INV-\u00df\u0301-12"), ("pv\u2013 14380", "PV- 14380")]
+)
+def test_every_exact_key_match_is_also_loose(gold: str, value: str):
+    assert canon_key(gold) == canon_key(value)
+    assert loose_key(gold) == loose_key(value)
+
+
 def test_contained_reads_arabic_indic_digits_as_ascii():
     assert contained("INV-٩٠٢١٠", "ref inv 90210 paid")
 
