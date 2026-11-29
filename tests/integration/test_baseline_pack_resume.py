@@ -62,7 +62,7 @@ def test_a_restart_after_a_crash_neither_duplicates_nor_skips(twin_pack, tmp_pat
     assert again["written"] == 2 and sorted(stems) == sorted(set(stems)) and len(stems) == first["written"]
 
 
-def test_a_failed_record_is_retried_and_only_the_retry_is_scored_and_stored(twin_pack, tmp_path):
+def test_a_failed_record_is_replaced_by_its_retry_and_only_the_retry_is_scored_and_stored(twin_pack, tmp_path):
     pack, stem, out = twin_pack[0], "a000000000000002", tmp_path / "out.jsonl"
     _run(twin_pack, out)
     clean = score_cabinet(pack, make_pack.CABINET, out)
@@ -74,11 +74,13 @@ def test_a_failed_record_is_retried_and_only_the_retry_is_scored_and_stored(twin
     db.upsert_document(conn, DocumentRecord.model_validate(bad))  # as the mirror stored the failed line
 
     again = _run(twin_pack, out)
+    third = _run(twin_pack, out)
 
     score = score_cabinet(pack, make_pack.CABINET, out)
     stored = db.get_document(conn, bad["doc_id"])
     conn.close()
-    assert again["written"] == 1 and _stems(out).count(stem) == 2
-    assert (score.failed, score.missing, score.duplicates) == (0, 0, 1)
+    assert again["written"] == 1 and third["written"] == 0 and _stems(out).count(stem) == 1
+    assert len(_stems(out)) == len(records)
+    assert (score.failed, score.missing, score.duplicates) == (0, 0, 0)
     assert (score.documents, score.scored, score.correct) == (clean.documents, clean.scored, clean.correct)
     assert stored is not None and not stored.diagnostics.errors and stored.classification.label != "failed"

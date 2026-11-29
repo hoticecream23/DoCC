@@ -135,23 +135,23 @@ def _row_gold(row: Row, index: dict[str, int]) -> bool:
     return _is_gold(_get(row, index, "IS_GOLD"))
 
 
-def _doc_id_to_path(root: Path) -> dict[str, str]:
+def _doc_id_to_path(root: Path) -> dict[str, list[Path]]:
     """Content address every file under root, so a stale row is caught loudly.
 
     The sheet's own SOURCE_PATH column points at wherever the reviewer ran the
     pipeline, so it cannot be trusted to locate anything here. doc_id can.
-    Rows are keyed by doc_id, so byte-identical copies share one row and one
-    path: the first in sorted order. Each other copy is logged, never dropped silently.
+    Byte-identical copies share a doc_id, so each doc_id maps to all its copies
+    in sorted order. Each copy after the first is logged by its path under root.
     """
-    out: dict[str, str] = {}
+    out: dict[str, list[Path]] = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        doc_id, where = compute_doc_id(path), str(path).replace("\\", "/")
-        if doc_id in out:
-            log.warning("same bytes as another file under --root", extra={"kept": out[doc_id], "copy": where})
-            continue
-        out[doc_id] = where
+        copies = out.setdefault(compute_doc_id(path), [])
+        if copies:
+            names = {"first": copies[0].relative_to(root).as_posix(), "copy": path.relative_to(root).as_posix()}
+            log.warning("same bytes as another file under --root", extra=names)
+        copies.append(path)
     return out
 
 
@@ -199,12 +199,12 @@ def _read_workbook(xlsx_path: str | Path) -> tuple[_Tab, _Tab, _Tab]:
         wb.close()
 
 
-def _merge_gold(gold: dict[str, GoldRow], res: WorkbookImport) -> None:
-    """Merge step: sort each gold row's contents and the rows themselves."""
-    for row in gold.values():
+def _merge_gold(gold: dict[str, list[GoldRow]], res: WorkbookImport) -> None:
+    """Merge step: sort each gold row's contents and the rows themselves by doc_id, sheet order within one."""
+    res.rows = [row for k in sorted(gold) for row in gold[k]]
+    for row in res.rows:
         row["tags"].sort()
         row["metadata"].sort(key=_metadata_order)
-    res.rows = [gold[k] for k in sorted(gold)]
 
 
 def _metadata_order(entry: dict[str, Any]) -> tuple[str, str]:
@@ -273,13 +273,18 @@ def _document_label(row: Row, doc_i: dict[str, int], doc_id: str, res: WorkbookI
 
 
 def _import_documents(
-    doc_i: dict[str, int], doc_rows: list[Row], by_id: dict[str, str], cfg: Config, res: WorkbookImport
-) -> dict[str, GoldRow]:
-    """The Documents tab: one gold row per document the reviewer gave a class."""
+    doc_i: dict[str, int], doc_rows: list[Row], by_id: dict[str, list[Path]], cfg: Config, res: WorkbookImport
+) -> dict[str, list[GoldRow]]:
+    """The Documents tab: one gold row per Documents row the reviewer gave a class, grouped by doc_id.
+
+    Pack mode gives byte-identical twins a record each, so one doc_id can have several rows.
+    Each keeps its own label and takes the copy its FILE_NAME names, else the first copy.
+    Metadata and Tags rows carry only DOC_ID, so they go to every row of their doc_id.
+    """
     classes = {c.casefold() for c in cfg.class_names}
     unknown_label = str(cfg.classify_opts().get("unknown_label", "unknown")).casefold()
 
-    gold: dict[str, GoldRow] = {}
+    gold: dict[str, list[GoldRow]] = {}
     for row in doc_rows:
         doc_id = _get(row, doc_i, "DOC_ID")
         if not doc_id or _skip_not_gold(row, doc_i, res):
@@ -302,20 +307,22 @@ def _import_documents(
             res.unknown_classes.append(label)
             continue
 
-        path = by_id.get(doc_id)
-        if path is None:
+        copies = by_id.get(doc_id, [])
+        if not copies:
             res.unresolved_doc_ids.append(doc_id)
 
         res.counts[f"class_{verdict}"] += 1
         if verdict != "ok":
             old = _get(row, doc_i, "DOC_CLASS").casefold()
             res.record("Documents", doc_id, "class", old, label, STORE_VERDICT[verdict], _row_gold(row, doc_i))
-        gold[doc_id] = {"doc_id": doc_id, "label": label, "metadata": [], "tags": []}
-        if path:
-            gold[doc_id]["path"] = path
+        entry: GoldRow = {"doc_id": doc_id, "label": label, "metadata": [], "tags": []}
         filename = _get(row, doc_i, "FILE_NAME")
+        if copies:
+            named = [c for c in copies if c.name == filename]
+            entry["path"] = str((named or copies)[0]).replace("\\", "/")
         if filename:
-            gold[doc_id]["filename"] = filename
+            entry["filename"] = filename
+        gold.setdefault(doc_id, []).append(entry)
     return gold
 
 
@@ -373,7 +380,7 @@ def _field_verdict(row: Row, meta_i: dict[str, int], where: str, res: WorkbookIm
 
 
 def _import_metadata(
-    meta_i: dict[str, int], meta_rows: list[Row], gold: dict[str, GoldRow], cfg: Config, res: WorkbookImport
+    meta_i: dict[str, int], meta_rows: list[Row], gold: dict[str, list[GoldRow]], cfg: Config, res: WorkbookImport
 ) -> None:
     """The Metadata tab: confirmed and corrected field values, normalised."""
     normalizers = {str(f.get("name", "")).casefold(): f.get("normalizer") for f in cfg.field_defs}
@@ -413,11 +420,12 @@ def _import_metadata(
             store_verdict = "added" if human else STORE_VERDICT[verdict]
             res.record("Metadata", doc_id, name, old, value, store_verdict, _row_gold(row, meta_i))
         res.counts[f"field_{verdict}"] += 1
-        gold[doc_id]["metadata"].append(entry)
+        for doc in gold[doc_id]:
+            doc["metadata"].append(entry)
 
 
 def _import_tags(
-    tag_i: dict[str, int], tag_rows: list[Row], gold: dict[str, GoldRow], cfg: Config, res: WorkbookImport
+    tag_i: dict[str, int], tag_rows: list[Row], gold: dict[str, list[GoldRow]], cfg: Config, res: WorkbookImport
 ) -> None:
     """The Tags tab: a tag is either on the document or it is not."""
     tags = {str(t.get("name", "")).casefold() for t in cfg.tag_defs}
@@ -451,5 +459,6 @@ def _import_tags(
         if human or verdict != "ok":
             res.record("Tags", doc_id, f"tag:{name}", None, name, "added", _row_gold(row, tag_i))
         res.counts[f"tag_{verdict}"] += 1
-        if name not in gold[doc_id]["tags"]:
-            gold[doc_id]["tags"].append(name)
+        for doc in gold[doc_id]:
+            if name not in doc["tags"]:
+                doc["tags"].append(name)

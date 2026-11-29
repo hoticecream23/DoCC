@@ -1,5 +1,6 @@
 """Batch runner and PDF extraction stay sound when parts fail, and do no repeat work."""
 
+import json
 from pathlib import Path
 
 import fitz
@@ -18,8 +19,7 @@ def _docs(tmp_path: Path, n: int = 3) -> Path:
     return docs
 
 
-@pytest.mark.parametrize("resume", [True, False])
-def test_each_file_is_hashed_once_per_run(tmp_path, monkeypatch, resume):
+def test_each_file_is_hashed_once_per_run_without_resume(tmp_path, monkeypatch):
     docs = _docs(tmp_path)
     calls = []
 
@@ -29,9 +29,40 @@ def test_each_file_is_hashed_once_per_run(tmp_path, monkeypatch, resume):
 
     monkeypatch.setattr(pipeline, "compute_doc_id", spy)
     monkeypatch.setattr(packmode, "compute_doc_id", spy)
-    stats = pipeline.run_batch(docs, tmp_path / "out.jsonl", workers=1, resume=resume)
+    stats = pipeline.run_batch(docs, tmp_path / "out.jsonl", workers=1, resume=False)
     assert stats["written"] == 3
     assert sorted(calls) == ["d0.txt", "d1.txt", "d2.txt"]
+
+
+def test_a_file_changed_after_the_resume_check_gets_the_hash_of_the_bytes_read(tmp_path, monkeypatch):
+    docs, out = _docs(tmp_path, 1), tmp_path / "out.jsonl"
+    real = pipeline._pending
+
+    def pending_then_edit(*args):
+        todo = real(*args)
+        (docs / "d0.txt").write_text("INVOICE\nInvoice No: INV-9\n", encoding="utf-8")
+        return todo
+
+    monkeypatch.setattr(pipeline, "_pending", pending_then_edit)
+    pipeline.run_batch(docs, out, workers=1, resume=True)
+    monkeypatch.setattr(pipeline, "_pending", real)
+    again = pipeline.run_batch(docs, out, workers=1, resume=True)
+    lines = out.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1 and again["written"] == 0
+    assert json.loads(lines[0])["doc_id"] == compute_doc_id(docs / "d0.txt")
+
+
+@pytest.mark.parametrize("resume", [True, False])
+def test_an_unreadable_file_counts_as_failed_with_or_without_resume(tmp_path, monkeypatch, resume):
+    def unreadable_d1(path):
+        if Path(path).name == "d1.txt":
+            raise PermissionError(13, "denied")
+        return compute_doc_id(path)
+
+    monkeypatch.setattr(pipeline, "compute_doc_id", unreadable_d1)
+    monkeypatch.setattr(packmode, "compute_doc_id", unreadable_d1)
+    stats = pipeline.run_batch(_docs(tmp_path, 2), tmp_path / "out.jsonl", workers=1, resume=resume)
+    assert (stats["skipped"], stats["written"], stats["failed"]) == (0, 1, 1)
 
 
 def test_store_error_does_not_stop_the_jsonl(tmp_path, monkeypatch):

@@ -26,6 +26,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -33,6 +34,7 @@ from typing import Any, NamedTuple
 from . import db_registry
 from .clientpack import OTHER_CLASS, ClientPack, ClientPackError, FieldSpec, TaxonomyClass, load_pack
 from .config import Config
+from .io import atomic_open
 from .logging_setup import get_logger
 from .schema import Classification, ClassifyMethod, compute_doc_id
 
@@ -416,12 +418,53 @@ def done_keys(output: str | Path, cfg: Config) -> set[str]:
             f"{p.name} holds records of cabinet {', '.join(others)}, not {cfg.cabinet_id}: "
             "write to a new output file, or pass --no-resume to replace it"
         )
-    # A record with errors is retried. The retry's line is appended, and every reader keeps the last line.
+    # A record with errors is retried; drop_errored removes its line first, so the retry's line is the only one.
     return {
         Path(str(r["filename"])).stem
         for r in rows
         if "filename" in r and not (r.get("diagnostics") or {}).get("errors")
     }
+
+
+def drop_errored(output: str | Path, stems: Collection[str]) -> int:
+    """Rewrite a pack results file without the records with diagnostics errors of the given documents.
+
+    Call it on resume, after done_keys accepted the file, with the stems of the documents the run
+    reads. Each dropped document runs again and is appended once, so the file keeps one line per
+    document. A record whose stem is not in stems stays, since nothing would replace it, and so do
+    lines that are not JSON. The file is replaced atomically.
+
+    Args:
+        output: The results JSONL; a missing file is left alone.
+        stems: File stems (manifest doc_ids) of the documents the run reads.
+
+    Returns:
+        How many lines were dropped.
+    """
+    p = Path(output)
+    if not p.exists():
+        return 0
+    with open(p, encoding="utf-8") as fh:
+        lines = list(fh)
+    kept = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        retry = (
+            isinstance(row, dict)
+            and bool((row.get("diagnostics") or {}).get("errors"))
+            and Path(str(row.get("filename"))).stem in stems
+        )
+        if not retry:
+            kept.append(line)
+    dropped = len(lines) - len(kept)
+    if dropped:
+        with atomic_open(p, newline="\n") as out:
+            out.writelines(kept)
+        log.info("records with errors dropped to run them again", extra={"n": dropped})
+    return dropped
 
 
 class _Hit(NamedTuple):

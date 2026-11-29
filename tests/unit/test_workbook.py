@@ -205,8 +205,8 @@ def test_a_doc_id_not_under_root_is_reported_and_carries_no_path(tmp_path, corpu
     assert "not here" in render_summary(res, "wb.xlsx", str(root))
 
 
-def test_a_byte_identical_copy_in_another_folder_is_logged_not_dropped_silently(tmp_path, cfg, caplog):
-    """Rows are keyed by content hash, so two copies share one row and one path; the other copy is named."""
+def test_a_byte_identical_copy_in_another_folder_is_logged_by_its_path_under_root(tmp_path, cfg, caplog):
+    """A row whose FILE_NAME names both copies takes the first; the other copy is logged, relative to --root."""
     from baseline.schema import compute_doc_id
 
     root = tmp_path / "docs"
@@ -219,7 +219,27 @@ def test_a_byte_identical_copy_in_another_folder_is_logged_not_dropped_silently(
         res = import_workbook(xlsx, root, cfg)
     assert [(r["label"], r["path"]) for r in res.rows] == [("receipt", (root / "a" / "x.txt").as_posix())]
     copies = [r for r in caplog.records if r.getMessage() == "same bytes as another file under --root"]
-    assert [r.copy for r in copies] == [(root / "b" / "x.txt").as_posix()]
+    assert [(r.first, r.copy) for r in copies] == [("a/x.txt", "b/x.txt")]
+
+
+def test_pack_twins_keep_their_own_rows_labels_and_paths(tmp_path, cfg):
+    """Pack mode gives byte-identical twins a record each: one doc_id, two FILE_NAMEs, two gold rows."""
+    from baseline.schema import compute_doc_id
+
+    root = tmp_path / "docs"
+    root.mkdir()
+    for stem in ("a01", "a05"):
+        (root / f"{stem}.txt").write_bytes(b"same bytes")
+    d = compute_doc_id(root / "a01.txt")
+    xlsx = _write(
+        tmp_path / "wb.xlsx",
+        docs=[[d, "a05.txt", "receipt", None, "OK", "True"], [d, "a01.txt", "receipt", "invoice", "WRONG", "True"]],
+        tags=[[d, "signed", "human", "MISSING", "True"]],
+    )
+    res = import_workbook(xlsx, root, cfg)
+    got = [(r["label"], r["path"].rsplit("/", 1)[-1], r["tags"]) for r in res.rows]
+    assert got == [("receipt", "a05.txt", ["signed"]), ("invoice", "a01.txt", ["signed"])]
+    assert (res.counts["class_ok"], res.counts["class_wrong"]) == (1, 1)
 
 
 def test_rows_not_marked_gold_are_skipped(tmp_path, corpus_root, cfg):

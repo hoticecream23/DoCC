@@ -221,6 +221,16 @@ def test_a_record_with_errors_is_not_done_in_pack_mode(pack_cfg, tmp_path):
     assert packmode.done_keys(out, pack_cfg) == {"ok", "fixed"}
 
 
+def test_drop_errored_removes_only_errored_records_of_the_documents_to_run(tmp_path):
+    out = tmp_path / "out.jsonl"
+    rows = [("ok", []), ("bad", ["ocr: boom"]), ("gone", ["ocr: boom"]), ("bad", ["ocr: boom"])]
+    lines = [json.dumps({"filename": f"{s}.pdf", "diagnostics": {"errors": e}}) + "\n" for s, e in rows]
+    out.write_text("".join(lines) + "not json\n", encoding="utf-8", newline="")
+    assert packmode.drop_errored(out, {"ok", "bad"}) == 2
+    assert out.read_text(encoding="utf-8") == lines[0] + lines[2] + "not json\n"
+    assert packmode.drop_errored(out, {"ok", "bad"}) == 0
+
+
 def test_done_keys_are_doc_ids_in_normal_mode(base_cfg, tmp_path):
     out = tmp_path / "out.jsonl"
     out.write_text('{"doc_id": "x", "filename": "a.pdf"}\n', encoding="utf-8")

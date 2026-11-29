@@ -340,12 +340,12 @@ def _init_worker(config_dir: str | None, root: str, log_level: str, client_pack:
     _STATE["models"] = Models.load(cfg, Path(root))
 
 
-def _run_one(job: tuple[str, str, str, str | None]) -> str:
-    path, bbox_dir, cabinet_id, doc_id = job
+def _run_one(job: tuple[str, str, str]) -> str:
+    path, bbox_dir, cabinet_id = job
     cfg: Config = _STATE["cfg"]
     models: Models = _STATE["models"]
     try:
-        record, sidecar = process_document(path, cfg, models, cabinet_id, doc_id)
+        record, sidecar = process_document(path, cfg, models, cabinet_id)
         if bbox_dir:
             write_sidecar(sidecar, Path(bbox_dir))
         return dumps(record)
@@ -357,34 +357,37 @@ def _run_one(job: tuple[str, str, str, str | None]) -> str:
         return ""
 
 
-def _pending(paths: list[Path], out_path: Path, resume: bool, cfg: Config) -> list[tuple[Path, str | None]]:
-    """Paths not yet in the output, each with its doc_id when resume hashed it, else None.
+def _pending(paths: list[Path], out_path: Path, resume: bool, cfg: Config) -> list[Path]:
+    """Paths not yet in the output.
 
-    On resume, first cut a line a crash left half written. Only resume hashes, and the hash is
-    handed on so no file is read twice. A pack run keys resume by file stem, so byte-identical
-    manifest documents each get a record.
+    On resume, first cut a line a crash left half written. A pack run keys resume by file stem, so
+    byte-identical manifest documents each get a record, and drops records with errors so they run
+    again with one line each. Each document hashes its own file when it runs, so a file changed since
+    this check still gets the doc_id of the bytes it is read from. A file that cannot be hashed here
+    stays pending: its run fails and counts as failed, as without resume.
     """
     if not resume:
-        return [(p, None) for p in paths]
+        return paths
     cut_partial_tail(out_path)
     pack = packmode.is_active(cfg)
     skip = packmode.done_keys(out_path, cfg) if pack else existing_doc_ids(out_path)
-    todo: list[tuple[Path, str | None]] = []
+    if pack:
+        packmode.drop_errored(out_path, {p.stem for p in paths})
+    todo = []
     for p in paths:
         try:
-            key = packmode.resume_key(p, cfg)
-        except OSError as exc:
-            log.error("cannot hash file", extra={"file": p.name, "error": summarize_exception(exc, hide=p)})
-            continue
-        if key not in skip:
-            todo.append((p, None if pack else key))
+            done = packmode.resume_key(p, cfg) in skip
+        except OSError:
+            done = False
+        if not done:
+            todo.append(p)
     return todo
 
 
 _InitArgs = tuple[str | None, str, str, tuple[str, str] | None]
 
 
-def _results(jobs: list[tuple[str, str, str, str | None]], workers: int, init_args: _InitArgs) -> Iterable[str]:
+def _results(jobs: list[tuple[str, str, str]], workers: int, init_args: _InitArgs) -> Iterable[str]:
     """One JSON line per job, in input order; an empty string marks a failure."""
     if workers and workers > 1:
         import multiprocessing as mp
@@ -545,7 +548,7 @@ def run_batch(
         return stats
 
     cabinet = cfg.cabinet_id if packmode.is_active(cfg) else cabinet_id or cfg.cabinet_id
-    jobs = [(str(p), str(bdir), cabinet, doc_id) for p, doc_id in todo]
+    jobs = [(str(p), str(bdir), cabinet) for p in todo]
     mode = "a" if out_path.exists() and resume else "w"
     with _open_store(cfg, out_path, bdir, cabinet, Path(root)) as store:
         with open(out_path, mode, encoding="utf-8", newline="\n") as fh:
