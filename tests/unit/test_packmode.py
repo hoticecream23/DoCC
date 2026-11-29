@@ -1,5 +1,6 @@
 """The keyword prior and the pack-mode config, without running the pipeline."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -205,6 +206,19 @@ def test_done_keys_are_file_stems_in_pack_mode(pack_cfg, tmp_path):
     line = f'{{"doc_id": "x", "cabinet_id": "{make_pack.SLUG}", "filename": "a01.pdf"}}\n'
     out.write_text(line + "not json\n", encoding="utf-8")
     assert packmode.done_keys(out, pack_cfg) == {"a01"}
+
+
+def test_a_record_with_errors_is_not_done_in_pack_mode(pack_cfg, tmp_path):
+    out = tmp_path / "out.jsonl"
+    rows = [("ok", []), ("bad", ["ocr: boom"]), ("fixed", ["ocr: boom"]), ("fixed", [])]
+    out.write_text(
+        "".join(
+            json.dumps({"cabinet_id": make_pack.SLUG, "filename": f"{s}.pdf", "diagnostics": {"errors": e}}) + "\n"
+            for s, e in rows
+        ),
+        encoding="utf-8",
+    )
+    assert packmode.done_keys(out, pack_cfg) == {"ok", "fixed"}
 
 
 def test_done_keys_are_doc_ids_in_normal_mode(base_cfg, tmp_path):

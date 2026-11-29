@@ -205,6 +205,23 @@ def test_a_doc_id_not_under_root_is_reported_and_carries_no_path(tmp_path, corpu
     assert "not here" in render_summary(res, "wb.xlsx", str(root))
 
 
+def test_a_byte_identical_copy_in_another_folder_is_logged_not_dropped_silently(tmp_path, cfg, caplog):
+    """Rows are keyed by content hash, so two copies share one row and one path; the other copy is named."""
+    from baseline.schema import compute_doc_id
+
+    root = tmp_path / "docs"
+    for sub in ("a", "b"):
+        (root / sub).mkdir(parents=True)
+        (root / sub / "x.txt").write_bytes(b"same bytes")
+    doc_id = compute_doc_id(root / "a" / "x.txt")
+    xlsx = _write(tmp_path / "wb.xlsx", docs=[[doc_id, "x.txt", "receipt", None, "OK", "True"]])
+    with caplog.at_level("WARNING"):
+        res = import_workbook(xlsx, root, cfg)
+    assert [(r["label"], r["path"]) for r in res.rows] == [("receipt", (root / "a" / "x.txt").as_posix())]
+    copies = [r for r in caplog.records if r.getMessage() == "same bytes as another file under --root"]
+    assert [r.copy for r in copies] == [(root / "b" / "x.txt").as_posix()]
+
+
 def test_rows_not_marked_gold_are_skipped(tmp_path, corpus_root, cfg):
     root, a, b = corpus_root
     xlsx = _write(

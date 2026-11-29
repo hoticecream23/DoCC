@@ -398,7 +398,8 @@ def done_keys(output: str | Path, cfg: Config) -> set[str]:
         cfg: The run's config.
 
     Returns:
-        File stems in pack mode, doc_ids otherwise; empty when the file is missing.
+        File stems in pack mode, except of records with diagnostics errors; doc_ids otherwise;
+        empty when the file is missing.
 
     Raises:
         ClientPackError: In pack mode, the file holds records of another cabinet.
@@ -415,7 +416,12 @@ def done_keys(output: str | Path, cfg: Config) -> set[str]:
             f"{p.name} holds records of cabinet {', '.join(others)}, not {cfg.cabinet_id}: "
             "write to a new output file, or pass --no-resume to replace it"
         )
-    return {Path(str(r["filename"])).stem for r in rows if "filename" in r}
+    # A record with errors is retried. The retry's line is appended, and every reader keeps the last line.
+    return {
+        Path(str(r["filename"])).stem
+        for r in rows
+        if "filename" in r and not (r.get("diagnostics") or {}).get("errors")
+    }
 
 
 class _Hit(NamedTuple):

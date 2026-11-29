@@ -140,11 +140,18 @@ def _doc_id_to_path(root: Path) -> dict[str, str]:
 
     The sheet's own SOURCE_PATH column points at wherever the reviewer ran the
     pipeline, so it cannot be trusted to locate anything here. doc_id can.
+    Rows are keyed by doc_id, so byte-identical copies share one row and one
+    path: the first in sorted order. Each other copy is logged, never dropped silently.
     """
     out: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
-        if path.is_file():
-            out.setdefault(compute_doc_id(path), str(path).replace("\\", "/"))
+        if not path.is_file():
+            continue
+        doc_id, where = compute_doc_id(path), str(path).replace("\\", "/")
+        if doc_id in out:
+            log.warning("same bytes as another file under --root", extra={"kept": out[doc_id], "copy": where})
+            continue
+        out[doc_id] = where
     return out
 
 
