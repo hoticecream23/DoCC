@@ -19,7 +19,7 @@ def test_graph_over_the_real_pipeline_output(cfg, corpus, tmp_path):
     orgs = {n.attrs["pan"] for n in g.nodes if n.kind == "organization"}
     assert "AAPFU0939F" in orgs
     # The receipts quote the invoice, so the chain must exist.
-    assert any(c["from_class"] == "receipt" and c["to_class"] == "invoice" for c in find_chains(g))
+    assert any(c["from_class"] == "receipt" and c["to_class"] == "invoice" for c in find_chains(g, cfg.graph))
     # Every organisation node came from a verified identifier.
     for n in g.nodes:
         if n.kind == "organization":

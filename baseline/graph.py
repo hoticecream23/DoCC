@@ -532,19 +532,21 @@ def _add_duplicates(g: Graph, records: list[dict[str, Any]], dup_cfg: dict[str, 
 # --------------------------------------------------------------------------
 
 
-def find_chains(g: Graph) -> list[Chain]:
+def find_chains(g: Graph, gcfg: dict[str, Any]) -> list[Chain]:
     """Documents that cite another document. Invoice to receipt, PO to invoice.
 
     Args:
         g: The graph.
+        gcfg: The graph.yaml config; names the references edge.
 
     Returns:
         One entry per references edge, sorted by (from, to).
     """
+    edge_name = gcfg.get("references", {}).get("edge", "references")
     out: list[Chain] = []
     by_id = {n.id: n for n in g.nodes}
     for e in g.edges:
-        if e.type != "references":
+        if e.type != edge_name:
             continue
         src, dst = by_id.get(e.src), by_id.get(e.dst)
         if src and dst:
@@ -560,22 +562,28 @@ def find_chains(g: Graph) -> list[Chain]:
     return sorted(out, key=lambda d: (d["from"], d["to"]))
 
 
-def org_exposure(g: Graph) -> list[OrgExposure]:
+def org_exposure(g: Graph, gcfg: dict[str, Any]) -> list[OrgExposure]:
     """How many documents each verified organisation appears in.
 
     Args:
         g: The graph.
+        gcfg: The graph.yaml config; names the role edges.
 
     Returns:
         One entry per organisation, most documents first.
     """
     by_id = {n.id: n for n in g.nodes}
-    doc_edges = ("mentions_org", "issued_by", "billed_to")
+    doc_edges = {"mentions_org", *gcfg.get("roles", {})}
+    # One pass over the edges; scanning them per organisation is O(orgs x E).
+    docs_of: dict[str, set[str]] = collections.defaultdict(set)
+    for e in g.edges:
+        if e.type in doc_edges:
+            docs_of[e.dst].add(e.src)
     out: list[OrgExposure] = []
     for node in g.nodes:
         if node.kind != "organization":
             continue
-        docs = sorted({e.src for e in g.edges if e.dst == node.id and e.type in doc_edges})
+        docs = sorted(docs_of.get(node.id, ()))
         out.append(
             {
                 "org": node.id,
@@ -643,8 +651,8 @@ def build(
     """
     records = read_jsonl(input_path)
     g, stats = build_graph(records, gcfg)
-    chains = find_chains(g)
-    exposure = org_exposure(g)
+    chains = find_chains(g, gcfg)
+    exposure = org_exposure(g, gcfg)
     orphans = orphan_references(g, records, gcfg)
 
     out = Path(output_path)

@@ -11,13 +11,18 @@ if TYPE_CHECKING:
     from .graph import Chain, Graph, GraphStats, OrgExposure, Orphan
 
 
+def _esc(value: object) -> str:
+    """Escape a value for a double-quoted DOT string."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _dot_label(kind: str, attrs: dict[str, Any], node_id: str) -> str:
     if kind == "document":
-        return f"{attrs.get('filename', node_id)}\\n{attrs.get('label', '')}"
+        return f"{_esc(attrs.get('filename', node_id))}\\n{_esc(attrs.get('label', ''))}"
     if kind == "organization":
         names = attrs.get("names") or []
-        return str(names[0] if names else attrs.get("pan", node_id))
-    return f"{attrs.get('ifsc', '')}\\n{attrs.get('number', '')}"
+        return _esc(names[0] if names else attrs.get("pan", node_id))
+    return f"{_esc(attrs.get('ifsc', ''))}\\n{_esc(attrs.get('number', ''))}"
 
 
 def to_dot(g: Graph) -> str:
@@ -38,9 +43,9 @@ def to_dot(g: Graph) -> str:
     ]
     for n in g.nodes:
         label = _dot_label(n.kind, n.attrs, n.id)
-        lines.append(f'  "{n.id}" [label="{label}" shape={shapes.get(n.kind, "box")}];')
+        lines.append(f'  "{_esc(n.id)}" [label="{label}" shape={shapes.get(n.kind, "box")}];')
     for e in g.edges:
-        lines.append(f'  "{e.src}" -> "{e.dst}" [label="{e.type}"];')
+        lines.append(f'  "{_esc(e.src)}" -> "{_esc(e.dst)}" [label="{_esc(e.type)}"];')
     lines.append("}")
     return "\n".join(lines)
 

@@ -161,7 +161,7 @@ def test_a_receipt_links_to_the_invoice_it_quotes(gcfg):
         _rec("rcp", "receipt", [_f("invoice_number", "INV-1")]),
     ]
     g, _ = build_graph(records, gcfg)
-    chains = find_chains(g)
+    chains = find_chains(g, gcfg)
     assert len(chains) == 1
     assert chains[0]["from_class"] == "receipt"
     assert chains[0]["to_class"] == "invoice"
@@ -170,7 +170,7 @@ def test_a_receipt_links_to_the_invoice_it_quotes(gcfg):
 def test_an_owner_does_not_reference_itself(gcfg):
     records = [_rec("inv", "invoice", [_f("invoice_number", "INV-1")])]
     g, _ = build_graph(records, gcfg)
-    assert find_chains(g) == []
+    assert find_chains(g, gcfg) == []
 
 
 def test_orphan_reference_is_reported(gcfg):
@@ -234,6 +234,47 @@ def test_dot_output_covers_every_node_and_edge(gcfg):
         assert n.id in dot
 
 
+def test_dot_escapes_quotes_and_backslashes_in_labels():
+    g = Graph()
+    g.add_node("doc:q", "document", filename='bad"name\\x.pdf', label="invoice")
+    g.add_node("org:Z", "organization", names=['Acme "Best" Ltd'], pan="Z")
+    dot = to_dot(g)
+    assert 'label="bad\\"name\\\\x.pdf\\ninvoice"' in dot
+    assert 'label="Acme \\"Best\\" Ltd"' in dot
+
+
+def test_queries_follow_edge_names_renamed_in_the_config(gcfg):
+    renamed = {**gcfg, "references": {**gcfg["references"], "edge": "cites"}, "roles": {"sold_by": "vendor_name"}}
+    records = [
+        _rec("inv", "invoice", [_f("invoice_number", "INV-1")]),
+        _rec("rcp", "receipt", [_f("invoice_number", "INV-1")]),
+    ]
+    g, _ = build_graph(records, renamed)
+    assert len(find_chains(g, renamed)) == 1
+    # A role edge alone, so only the configured role name can count it.
+    g.add_node("org:P", "organization", pan="P")
+    g.add_edge("doc:inv", "org:P", "sold_by")
+    assert [e["documents"] for e in org_exposure(g, renamed)] == [1]
+
+
+def test_exposure_reads_the_edges_once_and_keeps_its_order(gcfg, monkeypatch):
+    records = [_rec(f"d{i}", fields=[_f("pan", f"AAAPZ{i % 7:04d}C")]) for i in range(40)]
+    g, _ = build_graph(records, gcfg)
+    # The old per-organisation scan, kept as the reference for order.
+    doc_edges = {"mentions_org", *gcfg["roles"]}
+    orgs = [n for n in g.nodes if n.kind == "organization"]
+    docs = {n.id: sorted({e.src for e in g.edges if e.dst == n.id and e.type in doc_edges}) for n in orgs}
+    expected = sorted(((o, [f"{d[4:]}.pdf" for d in ds]) for o, ds in docs.items()), key=lambda t: (-len(t[1]), t[0]))
+
+    reads = []
+    sorted_edges = Graph.edges.fget
+    monkeypatch.setattr(Graph, "edges", property(lambda self: reads.append(1) or sorted_edges(self)))
+    got = org_exposure(g, gcfg)
+    assert [(e["org"], e["files"]) for e in got] == expected
+    # Each read re-sorts every edge, so reading once per organisation was O(orgs x E log E).
+    assert len(reads) == 1
+
+
 def test_graph_node_merging_unions_lists():
     g = Graph()
     g.add_node("x", "organization", gstins=["A"], pan="P")
@@ -248,7 +289,7 @@ def test_exposure_counts_documents_per_org(gcfg):
         _rec("c", fields=[_f("pan", "AAAPZ1234C")]),
     ]
     g, _ = build_graph(records, gcfg)
-    exposure = org_exposure(g)
+    exposure = org_exposure(g, gcfg)
     assert exposure[0]["pan"] == "AAPFU0939F"
     assert exposure[0]["documents"] == 2
 
@@ -262,7 +303,8 @@ def test_empty_input_produces_an_empty_graph(gcfg):
 def test_report_names_the_source_and_lists_each_organisation(gcfg):
     records = [_rec("a", fields=[_f("gstin", "27AAPFU0939F1ZV")]), _rec("b", fields=[_f("pan", "AAPFU0939F")])]
     g, stats = build_graph(records, gcfg)
-    report = render_report(stats, find_chains(g), org_exposure(g), orphan_references(g, records, gcfg), "run.jsonl")
+    chains, exposure = find_chains(g, gcfg), org_exposure(g, gcfg)
+    report = render_report(stats, chains, exposure, orphan_references(g, records, gcfg), "run.jsonl")
     assert "Source: `run.jsonl`" in report
     assert "AAPFU0939F" in report
 
