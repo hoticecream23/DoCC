@@ -73,6 +73,17 @@ def test_join_keeps_each_byte_identical_twin_on_its_own_prediction():
     assert [p["filename"] for _, p in join([{"doc_id": "h"}], pred)[0]] == ["A.pdf"]  # no file name: doc_id alone
 
 
+def test_join_pairs_a_renamed_file_on_doc_id_after_the_exact_matches():
+    gold = [{"doc_id": "h", "path": f"r/{n}", "label": n} for n in ("new.pdf", "A.pdf", "B.pdf")]
+    pred = [{"doc_id": "h", "filename": n} for n in ("old.pdf", "B.pdf", "A.pdf")]
+    pairs, missing, extra = join(gold, pred)
+    want = [("new.pdf", "old.pdf"), ("A.pdf", "A.pdf"), ("B.pdf", "B.pdf")]
+    assert [(g["label"], p["filename"]) for g, p in pairs] == want
+    assert not missing and not extra
+    pairs, missing, extra = join([{"doc_id": "h"}, {"doc_id": "h"}, {"doc_id": "h"}], pred[:2])
+    assert [p["filename"] for _, p in pairs] == ["old.pdf", "B.pdf"] and missing == ["h"] and not extra
+
+
 def test_join_reports_unmatched_gold():
     gold = [{"doc_id": "abc", "label": "x"}, {"doc_id": "nope", "label": "y"}]
     pred = [{"doc_id": "abc"}]

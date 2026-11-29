@@ -273,3 +273,28 @@ def test_strict_mode_raises_on_a_deliberately_broken_offset(cfg):
     )
     with pytest.raises(OffsetMismatch):
         md._emit_fields(full, {"name": "invoice_number"}, [bad], [(0, len(full))], md._extract_opts(broken), [])
+
+
+def test_verify_offsets_rejects_a_reversed_or_negative_span():
+    from baseline.schema import DocumentRecord, TableRecord
+
+    full = "xx abc"
+    cells = [{"row": 0, "col": 0, "text": "", "page": 0, "char_start": 5, "char_end": 3}]
+    cells.append({"row": 0, "col": 1, "text": "abc", "page": 0, "char_start": -3, "char_end": 6})  # slices the tail
+    table = {"table_id": "t0", "page": 0, "n_rows": 1, "n_cols": 2, "method": "text_grid", "confidence": 1.0}
+    ids = {"doc_id": "0" * 16, "source_path": "a.pdf", "filename": "a.pdf"}
+    rec = TableRecord.model_validate({**ids, "tables": [{**table, "cells": cells}], "diagnostics": {}})
+    assert [p.split(":")[0] for p in rec.verify_offsets(full)] == ["t0 r0c0", "t0 r0c1"]
+    field = {"field": "f", "value": "", "normalized_value": None, "page": 0, "char_start": 3, "char_end": 3}
+    doc = DocumentRecord.model_validate(
+        {
+            **ids,
+            "text": {"full": full, "pages": [full], "method": "native", "char_count": 6, "extraction_confidence": 1.0},
+            "classification": {"label": "other", "confidence": 1.0, "method": "rule"},
+            "metadata": [{**field, "confidence": 1.0, "method": "anchor", "validated": False}],
+            "diagnostics": {"page_count": 1, "is_scanned": False, "has_native_text": True},
+        }
+    )
+    assert doc.verify_offsets() == []
+    doc.metadata[0].char_start = 5  # assignment does not re-run the char_end check
+    assert doc.verify_offsets() == ["f: offsets 5:3 out of order"]

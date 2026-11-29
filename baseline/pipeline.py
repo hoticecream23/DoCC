@@ -372,7 +372,7 @@ def _pending(paths: list[Path], out_path: Path, resume: bool, cfg: Config) -> li
     pack = packmode.is_active(cfg)
     skip = packmode.done_keys(out_path, cfg) if pack else existing_doc_ids(out_path)
     if pack:
-        packmode.drop_errored(out_path, {p.stem for p in paths})
+        skip |= packmode.drop_errored(out_path, {p.stem for p in paths})  # kept when the file is locked
     todo = []
     for p in paths:
         try:

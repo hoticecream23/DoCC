@@ -524,7 +524,7 @@ def _start_batch(
         if pack:
             cut_partial_tail(out_path)
             skip = packmode.done_keys(out_path, cfg)
-            packmode.drop_errored(out_path, {p.stem for p in paths})
+            skip |= packmode.drop_errored(out_path, {p.stem for p in paths})  # kept when the file is locked
         done = _prepare_resume(out_path, prov_path)
         skip = skip if pack else done
     excluded_counts = {reason: len(items) for reason, items in sorted(excluded.items())}

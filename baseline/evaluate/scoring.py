@@ -50,9 +50,10 @@ def keys_of(row: Record) -> list[str]:
 
 
 def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str], list[str]]:
-    """Match gold to predictions on doc_id and file name, then path, then filename.
+    """Match gold to predictions on doc_id and file name, then path, then filename, then doc_id alone.
 
-    A gold row with no file name matches on doc_id alone.
+    The doc_id alone pairs the gold rows still unmatched with the predictions still unused, one to
+    one in input order, so a renamed file and a gold row with no file name find their record.
 
     Args:
         gold: Gold records.
@@ -66,23 +67,19 @@ def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str],
     for p in pred:
         for k in keys_of(p):
             index.setdefault(k, p)
-        if p.get("doc_id"):
-            index.setdefault(str(p["doc_id"]), p)
-
-    pairs: list[Pair] = []
-    missing: list[str] = []
-    used = set()
-    for g in gold:
-        hit = None
-        for k in keys_of(g):
-            if k in index:
-                hit = index[k]
-                break
-        if hit is None:
-            missing.append(keys_of(g)[0] if keys_of(g) else "?")
-        else:
-            pairs.append((g, hit))
-            used.add(id(hit))
+    hits: list[Record | None] = [next((index[k] for k in keys_of(g) if k in index), None) for g in gold]
+    used = {id(h) for h in hits if h is not None}
+    free: dict[str, list[Record]] = {}
+    for p in pred:
+        if p.get("doc_id") and id(p) not in used:
+            free.setdefault(str(p["doc_id"]), []).append(p)
+    for i, g in enumerate(gold):
+        left = free.get(str(g["doc_id"])) if hits[i] is None and g.get("doc_id") else None
+        if left:
+            hits[i] = left.pop(0)
+            used.add(id(hits[i]))
+    pairs = [(g, h) for g, h in zip(gold, hits, strict=True) if h is not None]
+    missing = [(keys_of(g) or ["?"])[0] for g, h in zip(gold, hits, strict=True) if h is None]
     extra = [keys_of(p)[0] for p in pred if id(p) not in used]
     return pairs, missing, extra
 

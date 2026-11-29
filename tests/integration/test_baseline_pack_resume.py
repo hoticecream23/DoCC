@@ -84,3 +84,20 @@ def test_a_failed_record_is_replaced_by_its_retry_and_only_the_retry_is_scored_a
     assert (score.failed, score.missing, score.duplicates) == (0, 0, 0)
     assert (score.documents, score.scored, score.correct) == (clean.documents, clean.scored, clean.correct)
     assert stored is not None and not stored.diagnostics.errors and stored.classification.label != "failed"
+
+
+def test_errored_records_in_a_locked_results_file_are_not_run_again(twin_pack, tmp_path, monkeypatch):
+    from baseline import packmode
+
+    out = tmp_path / "out.jsonl"
+    _run(twin_pack, out)
+    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    records[0]["diagnostics"]["errors"] = ["ocr: boom"]
+    out.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8", newline="")
+
+    def locked(*_: object, **__: object) -> None:
+        raise PermissionError(13, "Access is denied")  # what Windows raises while a reader holds the file open
+
+    monkeypatch.setattr(packmode, "atomic_open", locked)
+    assert _run(twin_pack, out)["written"] == 0
+    assert sorted(_stems(out)) == sorted(set(_stems(out))) and len(_stems(out)) == len(records)

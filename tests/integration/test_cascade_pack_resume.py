@@ -155,3 +155,17 @@ def test_pack_dry_run_counts_manifest_documents_not_files(twin_pack, tmp_path, m
     argv = ["run", "--input", str(twin_pack[1]), "--output", str(tmp_path / "o.jsonl"), "--dry-run"]
     assert cli.main([*argv, "--client-pack", str(twin_pack[0]), "--cabinet", make_pack.CABINET]) == 0
     assert seen["n"] == len(make_pack.MANIFEST) + 1
+
+
+def test_errored_records_in_a_locked_results_file_are_not_run_again(twin_pack, pcfg, ccfg, tmp_path, monkeypatch):
+    from cascade.runner import run_batch
+
+    out = tmp_path / "out.jsonl"
+    first = run_batch(twin_pack[1], out, pcfg, ccfg, BrokenBackend())
+
+    def locked(*_: object, **__: object) -> None:
+        raise PermissionError(13, "Access is denied")  # what Windows raises while a reader holds the file open
+
+    monkeypatch.setattr(packmode, "atomic_open", locked)
+    assert _run(twin_pack[1], out, pcfg, ccfg)["written"] == 0
+    assert sorted(_stems(out)) == sorted(set(_stems(out))) and len(_stems(out)) == first["written"]

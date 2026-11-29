@@ -211,6 +211,9 @@ class DocumentRecord(Strict):
         problems = []
         full = self.text.full
         for m in self.metadata:
+            if not 0 <= m.char_start <= m.char_end:  # _end_after_start does not re-run when char_start is assigned
+                problems.append(f"{m.field}: offsets {m.char_start}:{m.char_end} out of order")
+                continue
             if m.char_end > len(full):
                 problems.append(f"{m.field}: offset {m.char_end} past end {len(full)}")
                 continue
@@ -418,6 +421,9 @@ class TableRecord(Strict):
         for t in self.tables:
             for c in t.cells:
                 if c.char_start is None or c.char_end is None:
+                    continue
+                if not 0 <= c.char_start <= c.char_end:  # a reversed or negative span slices "" or the tail
+                    problems.append(f"{t.table_id} r{c.row}c{c.col}: offsets {c.char_start}:{c.char_end} out of order")
                     continue
                 if c.char_end > len(full):
                     problems.append(f"{t.table_id} r{c.row}c{c.col}: offset {c.char_end} past end {len(full)}")
