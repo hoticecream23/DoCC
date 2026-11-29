@@ -33,3 +33,11 @@ def test_null_binary_leaves_path_default():
     engine, fake = _engine_with_fake_module()
     engine.configure({"binary": None})
     assert fake.pytesseract.tesseract_cmd == "tesseract"
+
+
+def test_version_check_runs_once_per_engine():
+    engine, fake = _engine_with_fake_module()
+    calls = []
+    fake.get_tesseract_version = lambda: calls.append(1)
+    assert all(engine.available() for _ in range(3))
+    assert len(calls) == 1

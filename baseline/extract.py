@@ -320,7 +320,9 @@ class _PdfOpts:
         return len(text.strip() if self.strip else text) < self.threshold
 
 
-def _add_native_page(res: ExtractionResult, page: Any, native: str, pno: int, po: _PdfOpts) -> None:
+def _add_native_page(
+    res: ExtractionResult, page: Any, native: str, pno: int, po: _PdfOpts, size: tuple[float, float]
+) -> None:
     """Keep a page's text layer, or the OCR rescue of it when the layer looks substituted."""
     # The text layer may itself be somebody else's bad OCR. When it scores as
     # substituted, re-read the page properly and keep whichever reading is
@@ -331,12 +333,14 @@ def _add_native_page(res: ExtractionResult, page: Any, native: str, pno: int, po
         res.pages.append(text)
         res.page_methods.append(ExtractionMethod.OCR_RESCUED)
         res.page_confidences.append(conf)
+        res.page_sizes.append(size)
         res.words.extend(words)
         return
 
     res.pages.append(native)
     res.page_methods.append(ExtractionMethod.NATIVE)
     res.page_confidences.append(po.native_conf)
+    res.page_sizes.append(size)
     if not po.capture:
         return
     raw = sorted(page.get_text("words"), key=lambda w: (w[5], w[6], w[7]))
@@ -356,13 +360,16 @@ def _add_native_page(res: ExtractionResult, page: Any, native: str, pno: int, po
         )
 
 
-def _add_ocr_page(res: ExtractionResult, pending: Future[OCRPage], native: str, pno: int, po: _PdfOpts) -> None:
+def _add_ocr_page(
+    res: ExtractionResult, pending: Future[OCRPage], native: str, pno: int, po: _PdfOpts, size: tuple[float, float]
+) -> None:
     """Take a scanned page's OCR result; on failure keep its thin native text."""
     try:
         ocr = pending.result()
         res.pages.append(_sanitize_fixed_width(ocr.text))
         res.page_methods.append(ExtractionMethod.OCR)
         res.page_confidences.append(ocr_confidence(ocr.words))
+        res.page_sizes.append(size)
         if po.capture:
             # The pixmap is dpi/72 times the size of the page rect that
             # went into page_sizes, so undo that before storing.
@@ -373,6 +380,7 @@ def _add_ocr_page(res: ExtractionResult, pending: Future[OCRPage], native: str, 
         res.pages.append(native)
         res.page_methods.append(ExtractionMethod.NATIVE if native.strip() else ExtractionMethod.NONE)
         res.page_confidences.append(po.native_conf if native.strip() else 0.0)
+        res.page_sizes.append(size)
 
 
 def _page_limit(cfg: Config, total: int, res: ExtractionResult) -> int:
@@ -402,9 +410,10 @@ def _extract_pdf(path: Path, cfg: Config, res: ExtractionResult) -> None:
 
         for pno in range(count):
             page = doc.load_page(pno)
-            res.page_sizes.append((float(page.rect.width), float(page.rect.height)))
+            # Each add appends the size with the page, so a raise mid-page cannot leave the lists out of step.
+            size = (float(page.rect.width), float(page.rect.height))
             if not po.is_thin(natives[pno]):
-                _add_native_page(res, page, natives[pno], pno, po)
+                _add_native_page(res, page, natives[pno], pno, po, size)
                 continue
             # Thin or empty text layer, so treat the page as scanned.
             # Keep up to `threads` scanned pages in flight. Rendering stays on
@@ -412,7 +421,7 @@ def _extract_pdf(path: Path, cfg: Config, res: ExtractionResult) -> None:
             # as a subprocess, so the pool threads overlap for real.
             while len(pending) < po.threads and (nxt := next(scanned, None)) is not None:
                 pending[nxt] = _submit_ocr(pool, doc.load_page(nxt), po.dpi, po.ocr)
-            _add_ocr_page(res, pending.pop(pno), natives[pno], pno, po)
+            _add_ocr_page(res, pending.pop(pno), natives[pno], pno, po, size)
 
 
 def _rescue_page(

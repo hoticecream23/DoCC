@@ -188,7 +188,11 @@ def _tag_stage(
 
 
 def process_document(
-    path: str | Path, cfg: Config, models: Models | None = None, cabinet_id: str | None = None
+    path: str | Path,
+    cfg: Config,
+    models: Models | None = None,
+    cabinet_id: str | None = None,
+    doc_id: str | None = None,
 ) -> tuple[DocumentRecord, BBoxSidecar]:
     """The whole pipeline for one file.
 
@@ -197,6 +201,7 @@ def process_document(
         cfg: Loaded configuration.
         models: Trained models; None means rules only.
         cabinet_id: Cabinet to stamp; None uses the config's cabinet_id.
+        doc_id: The file's content hash when the caller already has it; None hashes the file.
 
     Returns:
         The record and its word-box sidecar.
@@ -208,7 +213,7 @@ def process_document(
     models = models or Models()
     deterministic = bool(cfg.pipeline.get("runtime", {}).get("deterministic_timings", False))
     st = _Stages(deterministic)
-    doc_id = compute_doc_id(p)
+    doc_id = doc_id or compute_doc_id(p)
 
     res = _extract_stage(st, p, cfg)
     text = _text_record(res)
@@ -333,15 +338,14 @@ def _init_worker(config_dir: str | None, root: str, log_level: str, client_pack:
     cfg = packmode.resolve(load_config_cached(config_dir), client_pack)
     _STATE["cfg"] = cfg
     _STATE["models"] = Models.load(cfg, Path(root))
-    _STATE["bbox_dir"] = None
 
 
-def _run_one(job: tuple[str, str, str]) -> str:
-    path, bbox_dir, cabinet_id = job
+def _run_one(job: tuple[str, str, str, str | None]) -> str:
+    path, bbox_dir, cabinet_id, doc_id = job
     cfg: Config = _STATE["cfg"]
     models: Models = _STATE["models"]
     try:
-        record, sidecar = process_document(path, cfg, models, cabinet_id)
+        record, sidecar = process_document(path, cfg, models, cabinet_id, doc_id)
         if bbox_dir:
             write_sidecar(sidecar, Path(bbox_dir))
         return dumps(record)
@@ -353,31 +357,34 @@ def _run_one(job: tuple[str, str, str]) -> str:
         return ""
 
 
-def _pending(paths: list[Path], out_path: Path, resume: bool, cfg: Config) -> list[Path]:
-    """Paths not yet in the output. On resume, first cut a line a crash left half written.
+def _pending(paths: list[Path], out_path: Path, resume: bool, cfg: Config) -> list[tuple[Path, str | None]]:
+    """Paths not yet in the output, each with its doc_id when resume hashed it, else None.
 
-    A pack run keys resume by file stem, so byte-identical manifest documents each get a record.
+    On resume, first cut a line a crash left half written. Only resume hashes, and the hash is
+    handed on so no file is read twice. A pack run keys resume by file stem, so byte-identical
+    manifest documents each get a record.
     """
-    skip: set[str] = set()
-    if resume:
-        cut_partial_tail(out_path)
-        skip = packmode.done_keys(out_path, cfg) if packmode.is_active(cfg) else existing_doc_ids(out_path)
-    todo = []
+    if not resume:
+        return [(p, None) for p in paths]
+    cut_partial_tail(out_path)
+    pack = packmode.is_active(cfg)
+    skip = packmode.done_keys(out_path, cfg) if pack else existing_doc_ids(out_path)
+    todo: list[tuple[Path, str | None]] = []
     for p in paths:
         try:
-            if packmode.resume_key(p, cfg) in skip:
-                continue
+            key = packmode.resume_key(p, cfg)
         except OSError as exc:
             log.error("cannot hash file", extra={"file": p.name, "error": summarize_exception(exc, hide=p)})
             continue
-        todo.append(p)
+        if key not in skip:
+            todo.append((p, None if pack else key))
     return todo
 
 
 _InitArgs = tuple[str | None, str, str, tuple[str, str] | None]
 
 
-def _results(jobs: list[tuple[str, str, str]], workers: int, init_args: _InitArgs) -> Iterable[str]:
+def _results(jobs: list[tuple[str, str, str, str | None]], workers: int, init_args: _InitArgs) -> Iterable[str]:
     """One JSON line per job, in input order; an empty string marks a failure."""
     if workers and workers > 1:
         import multiprocessing as mp
@@ -407,17 +414,18 @@ class _Store:
 
     def mirror(self, line: str) -> None:
         """Upsert one committed results line. A store failure is logged, never raised."""
-        record = DocumentRecord.model_validate_json(line)
+        record = None
         try:
+            record = DocumentRecord.model_validate_json(line)
             bbox = self.bbox_dir / f"{record.doc_id}.json.gz"
             db.upsert_document(self.conn, record, self.run_id, bbox, case_id=self.case_id(record))
         except DocumentInOtherCabinet as exc:
             extra = {"doc_id": exc.doc_id, "cabinet_id": exc.cabinet_id, "stored_cabinet_id": exc.stored_cabinet_id}
             log.warning("document is stored under another cabinet, results line kept, store unchanged", extra=extra)
-        except sqlite3.Error as exc:
+        except Exception as exc:  # noqa: BLE001 - boundary: a broken store never blocks the JSONL
             log.error(
                 "db write failed, results line kept; run db-import to repair",
-                extra={"doc_id": record.doc_id, "error": summarize_exception(exc)},
+                extra={"doc_id": record.doc_id if record else None, "error": summarize_exception(exc)},
             )
 
 
@@ -537,7 +545,7 @@ def run_batch(
         return stats
 
     cabinet = cfg.cabinet_id if packmode.is_active(cfg) else cabinet_id or cfg.cabinet_id
-    jobs = [(str(p), str(bdir), cabinet) for p in todo]
+    jobs = [(str(p), str(bdir), cabinet, doc_id) for p, doc_id in todo]
     mode = "a" if out_path.exists() and resume else "w"
     with _open_store(cfg, out_path, bdir, cabinet, Path(root)) as store:
         with open(out_path, mode, encoding="utf-8", newline="\n") as fh:

@@ -118,10 +118,18 @@ class TesseractEngine(OCREngine):
             log.debug("configured tesseract binary missing, using PATH", extra={"binary": str(binary)})
 
     def available(self) -> bool:
-        """Check that the tesseract binary runs.
+        """Check that the tesseract binary runs. get_engine shares one engine, so this runs once per process.
 
         Returns:
             True when tesseract reports a version.
+        """
+        return self._runs
+
+    @functools.cached_property
+    def _runs(self) -> bool:
+        """The version check behind available(), one subprocess per engine.
+
+        ponytail: not re-run if configure() later names another binary; config is fixed per process.
         """
         try:
             self._pytesseract.get_tesseract_version()
