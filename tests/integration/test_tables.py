@@ -225,6 +225,85 @@ def test_one_wide_row_rides_along_instead_of_splitting_the_table(tcfg):
     assert all(body[c.char_start - 50 : c.char_end - 50] == c.text for c in tables[0].cells)
 
 
+_ITEMS = [
+    "Item                  Qty       Amount",
+    "Widget                  2        20.00",
+    "Gadget                  1         5.00",
+    "Sprocket                4        12.00",
+]
+
+
+def test_a_spanning_row_never_pulls_in_prose_letterhead_or_a_second_table(tcfg):
+    """A sentence or letterhead line once rode along as the spanning row, joining lines that are no table."""
+    above = ["Tax Invoice           No. 4471", "This invoice is issued under the terms of the master supply agreement."]
+    below = ["Bill To:              Ship To: ACME Trading LLC", "Page 1 of 2", "INVOICE"]
+    vat = [
+        "VAT rate              Net          VAT",
+        "5%                  37.00         1.85",
+        "0%                   0.00         0.00",
+    ]
+    between = "Payment is due within thirty days. VAT summary for this invoice follows."
+    for lines, want in [
+        (above + _ITEMS, [(4, 3)]),
+        (_ITEMS + below, [(4, 3)]),
+        (_ITEMS + [between] + vat, [(4, 3), (3, 3)]),
+    ]:
+        tables, _ = detect_text_grid(0, "\n".join(lines), 0, tcfg)
+        assert [(t.n_rows, t.n_cols) for t in tables] == want
+        assert tables[0].header == ["Item", "Qty", "Amount"]
+
+
+def test_values_pushed_out_of_their_columns_are_not_joined_into_one_cell(tcfg):
+    """An overflowing description once put Qty, Price and Amount into one Amount cell."""
+    body = "\n".join(
+        [
+            "Description          Qty     Price    Amount",
+            "Widget                 2     10.00     20.00",
+            "Gadget                 1      5.00      5.00",
+            "Extra long description text here   3   5.00   15.00",
+            "Sprocket               4      3.00     12.00",
+            "Bolt                   9      1.00      9.00",
+        ]
+    )
+    tables, _ = detect_text_grid(0, body, 0, tcfg)
+    assert [(t.n_rows, t.n_cols) for t in tables] == [(3, 4), (2, 4)]
+    assert all("15.00" not in c.text for t in tables for c in t.cells)
+
+
+def test_a_header_and_one_row_that_merges_its_columns_is_still_a_table(tcfg):
+    """The merging last line was taken as a spanning row and never judged, so this gave nothing."""
+    body = "Inv  No      Date          Amount\nINV-2231     2026-01-03    1,200.00"
+    tables, _ = detect_text_grid(0, body, 0, tcfg)
+    assert [_grid(t) for t in tables] == [[["Inv  No", "Date", "Amount"], ["INV-2231", "2026-01-03", "1,200.00"]]]
+
+
+def test_a_tab_or_no_break_space_in_a_spanning_row_gives_no_empty_cell(tcfg):
+    """A piece that was only a tab became an empty cell whose end came before its start."""
+    for tail in ["   \t", "   \xa0", "   \t   more"]:
+        rows = _item_rows(6)
+        rows[3] = "Item0003      Combined-description-spanning" + tail
+        body = "\n".join(rows)
+        tables, _ = detect_text_grid(0, body, 7, tcfg)
+        cells = [c for t in tables for c in t.cells]
+        assert cells
+        assert all(c.char_start < c.char_end and c.text == c.text.strip() for c in cells)
+        assert all(body[c.char_start - 7 : c.char_end - 7] == c.text for c in cells)
+        if "more" not in tail:
+            wide = sorted((c.col, c.text) for c in cells if c.row == 3)
+            assert wide == [(0, "Item0003"), (1, "Combined-description-spanning")]
+
+
+def test_a_staircase_band_with_nothing_to_find_is_searched_quickly(tcfg):
+    """Every line opened a new column and nothing was accepted, so nothing was pruned: 400 lines took 422 s."""
+    import time
+
+    n = tcfg["text_grid"]["max_band_lines"]
+    for lines in ([" " * (3 * k) + "x" for k in range(n)], ["x" + " " * (3 * k + 2) + "x" for k in range(n)]):
+        t0 = time.perf_counter()
+        detect_text_grid(0, "\n".join(lines), 0, tcfg)
+        assert time.perf_counter() - t0 < 5.0
+
+
 # ------------------------------------------------------------- abstention
 
 

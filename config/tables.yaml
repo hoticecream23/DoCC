@@ -62,6 +62,13 @@ text_grid:
   # The search is quadratic in band length, so bands longer than this are
   # judged as they stand. A wall of text that long is not a table anyway.
   max_band_lines: 400
+  # One line that crosses the separators the rest of a table keeps, a note or
+  # a long description in its last cell, rides along as a spanning row rather
+  # than splitting the table in two. Taken only when the line keeps to the
+  # columns up to its last piece, and the lines above it and below it are
+  # each a table on their own filling the same columns. false searches plain
+  # runs only.
+  spanning_rows: true
 
 header:
   # The first row is a header when it is fully populated and its cells carry
