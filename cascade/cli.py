@@ -1,7 +1,7 @@
 """Command line entry point.
 
   cascade run --input DIR --output results.jsonl [--model NAME] [--base-url URL]
-              [--no-resume] [--dry-run] [--cabinet ID] [--client-pack DIR --cabinet NAME]
+              [--no-resume] [--dry-run] [--cabinet ID] [--client-pack DIR --cabinet NAME] [--workers N]
 
 Writes results.jsonl, results.jsonl.provenance and results.jsonl.bboxes/.
 Score with `baseline eval` and gate with `baseline compare`, as for any run.
@@ -67,6 +67,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         resume=args.resume,
         root=root,
         cabinet_id=None if pack else args.cabinet,
+        workers=args.workers,
     )
     log.info("run complete", extra=stats)
     return 0
@@ -100,6 +101,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="the pack cabinet, with --client-pack or a configured client_pack; else cabinet_id for every record",
     )
     r.add_argument("--client-pack", default=None, help="client pack directory: classify and extract by its cabinet")
+    r.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="documents in flight at once (threads); output order is unchanged. Gains need a server that "
+        "answers requests in parallel, e.g. Ollama with OLLAMA_NUM_PARALLEL=2 on an 8 GB card",
+    )
     r.set_defaults(func=cmd_run)
     return p
 

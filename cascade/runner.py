@@ -24,11 +24,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import IO, TypedDict, TypeVar
+from typing import IO, Literal, TypedDict, TypeVar
 
 from baseline import db, packmode
 from baseline import pipeline as baseline_pipeline
@@ -70,6 +73,9 @@ log = get_logger(__name__)
 _BUGS = (TypeError, AttributeError, NameError, AssertionError)
 # Exception messages can quote the document, so logs keep only this many characters.
 ERROR_MESSAGE_CHARS = 200
+# PyMuPDF is not thread safe, so with --workers the baseline and page rendering take turns; the model calls overlap.
+# ponytail: one lock over the whole baseline, so OCR of one document blocks the others' baseline step.
+_FITZ_LOCK = threading.Lock()
 
 T = TypeVar("T")
 
@@ -264,7 +270,8 @@ def _ask_model(
         return _ask_text(base, cfg, ccfg, backend, prov, timed)
     r = ccfg.render
     multi = bool(cfg.extract_opts().get("multi_frame_images", False))
-    images = timed("render", lambda: render_pages(path, r.max_pages, r.dpi, r.max_long_edge, multi))
+    with _FITZ_LOCK:
+        images = timed("render", lambda: render_pages(path, r.max_pages, r.dpi, r.max_long_edge, multi))
     sent = base.text.pages[: r.max_pages]
     prov["pages_sent"], prov["images_sent"] = len(sent), len(images)
     if not images and not base.text.full.strip():
@@ -345,6 +352,7 @@ def process_document(
     backend: Backend,
     models: baseline_pipeline.Models | None = None,
     cabinet_id: str | None = None,
+    doc_id: str | None = None,
 ) -> Result:
     """Run the baseline, then the model, and merge them into one record.
 
@@ -357,6 +365,7 @@ def process_document(
         backend: The model client.
         models: Baseline models; None runs rules only.
         cabinet_id: Cabinet to stamp; None uses the config's cabinet_id.
+        doc_id: The file's content hash when the caller already has it; None hashes the file.
 
     Returns:
         The record, word boxes and provenance.
@@ -365,7 +374,8 @@ def process_document(
         Exception: Only if the baseline cannot read the file at all.
     """
     p = Path(path)
-    base, sidecar = baseline_pipeline.process_document(p, cfg, models, cabinet_id)
+    with _FITZ_LOCK:
+        base, sidecar = baseline_pipeline.process_document(p, cfg, models, cabinet_id, doc_id)
     timed = _Timer(bool(cfg.pipeline.get("runtime", {}).get("deterministic_timings", False)))
     prov = _new_provenance(base, timed.timings)
     if packmode.is_active(cfg):
@@ -413,26 +423,26 @@ def _prov_doc_id(line: str) -> str | None:
         return None
 
 
-def _process_or_count(
+def _process_one(
     path: Path,
     skip: set[str],
-    stats: BatchStats,
     cfg: Config,
     ccfg: CascadeConfig,
     backend: Backend,
     models: baseline_pipeline.Models | None,
     cabinet_id: str,
-) -> Result | None:
-    """Process one document; None when it is skipped or fails, counted in stats."""
+) -> Result | Literal["skipped", "failed"]:
+    """Process one document, or say why it has no record. May run in a worker thread; the caller counts."""
     try:
-        if packmode.resume_key(path, cfg) in skip:
-            stats["skipped"] += 1
-            return None
-        return process_document(path, cfg, ccfg, backend, models, cabinet_id)
+        key = packmode.resume_key(path, cfg)
+        if key in skip:
+            return "skipped"
+        # Outside pack mode the resume key is the content hash, so the baseline need not hash the file again.
+        doc_id = None if packmode.is_active(cfg) else key
+        return process_document(path, cfg, ccfg, backend, models, cabinet_id, doc_id)
     except Exception as exc:  # noqa: BLE001 - per-document loop: one bad document must not stop the batch
         log.error("document failed", extra={"path": str(path), **_error_extra(exc)}, exc_info=isinstance(exc, _BUGS))
-        stats["failed"] += 1
-        return None
+        return "failed"
 
 
 def _write_outcome(outcome: Result, bbox_dir: Path, results_fh: IO[str], prov_fh: IO[str]) -> None:
@@ -527,8 +537,12 @@ def run_batch(
     resume: bool = True,
     root: str | Path | None = None,
     cabinet_id: str | None = None,
+    workers: int = 1,
 ) -> BatchStats:
     """Process a directory into JSONL plus a provenance sidecar. Resumable.
+
+    With workers above 1, documents are processed in threads; lines and store writes stay on this
+    thread, in input order, so the output matches a run with one worker.
 
     Args:
         input_dir: Directory of documents.
@@ -541,27 +555,32 @@ def run_batch(
         resume: Skip documents already written, after repairing a crash.
         root: Root for the model manifest; None for the parent of the config directory.
         cabinet_id: Cabinet stamped on every record; None uses the config's. Ignored in pack mode.
+        workers: Documents processed at once; 1 processes each in turn on this thread.
 
     Returns:
         Counts of documents found, skipped, written, failed and fallen back.
 
     Raises:
-        ValueError: A class or field has no description in config.
+        ValueError: A class or field has no description in config, or workers is below 1.
     """
     check_descriptions(cfg)
     out_path, prov_path, bdir = _output_paths(output, bbox_dir)
     paths, skip, stats = _start_batch(input_dir, out_path, prov_path, resume, cfg)
     mode = "a" if resume else "w"
     cabinet = cfg.cabinet_id if packmode.is_active(cfg) else cabinet_id or cfg.cabinet_id
+    work = partial(_process_one, skip=skip, cfg=cfg, ccfg=ccfg, backend=backend, models=models, cabinet_id=cabinet)
     with (
+        ThreadPoolExecutor(workers) as pool,  # first, so a bad worker count fails before any output is opened
         baseline_pipeline._open_store(cfg, out_path, bdir, cabinet, model_root(cfg, root)) as store,
         open(out_path, mode, encoding="utf-8", newline="\n") as results_fh,
         open(prov_path, mode, encoding="utf-8", newline="\n") as prov_fh,
     ):
-        for p in paths:
-            outcome = _process_or_count(p, skip, stats, cfg, ccfg, backend, models, cabinet)
-            if outcome is not None:
+        # pool.map yields in input order; it queues every document up front and cancels the rest on an error.
+        for outcome in pool.map(work, paths) if workers > 1 else map(work, paths):
+            if isinstance(outcome, Result):
                 _commit(outcome, bdir, results_fh, prov_fh, store, stats)
+            else:
+                stats[outcome] += 1
 
     log.info("cascade batch done", extra=stats)
     return stats

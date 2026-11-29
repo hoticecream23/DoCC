@@ -69,3 +69,34 @@ def test_no_model_configured_is_refused(corpus, tmp_path):
         ["--config", str(ROOT / "config"), "run", "--input", str(corpus), "--output", str(tmp_path / "out.jsonl")]
     )
     assert rc == 1
+
+
+def _without_timings(path):
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for r in rows:
+        r.pop("timings_ms", None)  # provenance
+        r.get("diagnostics", {}).pop("timings_ms", None)  # record
+    return rows
+
+
+def test_four_workers_write_what_one_writes_in_less_time(corpus, tmp_path):
+    import time
+
+    from baseline.config import load_config
+    from cascade.cli import main
+
+    names = [f["name"] for f in load_config(ROOT / "config").field_defs]
+    answer = chat(json.dumps({"class": "unknown", "fields": {n: [] for n in names}}))
+    took = {}
+    # Four first, so a cold first run (imports, model load) counts against it; a 1 s answer outweighs that.
+    with serve([(200, answer, 1.0, None)]) as (url, _):
+        for n in (4, 1):
+            out = tmp_path / f"w{n}" / "out.jsonl"
+            args = ["--config", str(ROOT / "config"), "run", "--input", str(corpus), "--output", str(out)]
+            t0 = time.perf_counter()
+            assert main([*args, "--model", "m", "--base-url", url, "--workers", str(n)]) == 0
+            took[n] = time.perf_counter() - t0
+    print(f"workers 1: {took[1]:.2f} s, workers 4: {took[4]:.2f} s")
+    for name in ("out.jsonl", "out.jsonl.provenance"):
+        assert _without_timings(tmp_path / "w4" / name) == _without_timings(tmp_path / "w1" / name)
+    assert took[4] < took[1]

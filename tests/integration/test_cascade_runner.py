@@ -167,8 +167,8 @@ def test_the_fallback_also_drops_a_bad_offset(corpus, cfg, ccfg, monkeypatch):
 
     real = baseline_process
 
-    def shifted(path, cfg, models=None, cabinet_id=None):
-        rec, side = real(path, cfg, models, cabinet_id)
+    def shifted(path, cfg, models=None, cabinet_id=None, doc_id=None):
+        rec, side = real(path, cfg, models, cabinet_id, doc_id)
         first = rec.metadata[0]
         bad = first.model_copy(update={"char_start": first.char_start + 1, "char_end": first.char_end + 1})
         return rec.model_copy(update={"metadata": [bad, *rec.metadata[1:]]}), side
@@ -313,3 +313,65 @@ def test_the_model_manifest_resolves_from_the_config_root_not_the_working_direct
         models = {r["name"]: r["sha256"] for r in conn.execute("SELECT name, sha256 FROM models")}
         cabinets = {r["cabinet_id"] for r in db.list_documents(conn, limit=1000)}
     assert models == want and cabinets == {"x"}
+
+
+def test_each_file_is_hashed_once_per_document(corpus, cfg, ccfg, tmp_path, monkeypatch):
+    from collections import Counter
+
+    from baseline import packmode, schema
+    from baseline import pipeline as baseline_pipeline
+    from cascade.runner import run_batch
+
+    hashed = Counter()
+
+    def spy(path):
+        hashed[str(path)] += 1
+        return schema.compute_doc_id(path)
+
+    monkeypatch.setattr(packmode, "compute_doc_id", spy)  # the resume key
+    monkeypatch.setattr(baseline_pipeline, "compute_doc_id", spy)  # the baseline record
+    stats = run_batch(corpus, tmp_path / "out.jsonl", cfg, ccfg, FakeBackend(_invoice_or_nothing), workers=4)
+    assert stats["written"] == stats["found"] == len(hashed)
+    assert set(hashed.values()) == {1}
+
+
+def _without_timings(path):
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for r in rows:
+        r.pop("timings_ms", None)  # provenance
+        r.get("diagnostics", {}).pop("timings_ms", None)  # record
+    return rows
+
+
+def test_with_workers_a_failure_and_a_fallback_leave_the_other_documents_as_a_serial_run(
+    corpus, cfg, ccfg, tmp_path, monkeypatch
+):
+    import time
+
+    from cascade import runner
+    from cascade.vlm import VLMError
+
+    real = runner.process_document
+
+    def unreadable_contract(path, *args):
+        if Path(path).name == "contract.txt":
+            raise OSError("unreadable")
+        return real(path, *args)
+
+    def invoice_server_down(text):
+        time.sleep(0.05)  # so documents overlap
+        if "INV-2024-0042" in text:
+            raise VLMError("server down")
+        return NOTHING
+
+    monkeypatch.setattr(runner, "process_document", unreadable_contract)
+    backend = FakeBackend(invoice_server_down)
+    stats = {n: runner.run_batch(corpus, tmp_path / f"w{n}.jsonl", cfg, ccfg, backend, workers=n) for n in (1, 4)}
+    assert stats[4] == stats[1] and stats[4]["failed"] == 1 and stats[4]["written"] == stats[4]["found"] - 1
+    for suffix in ("", ".provenance"):
+        assert _without_timings(tmp_path / f"w4.jsonl{suffix}") == _without_timings(tmp_path / f"w1.jsonl{suffix}")
+    provs = _without_timings(tmp_path / "w4.jsonl.provenance")
+    down = [p for p in provs if any("server down" in e for e in p["errors"])]
+    assert "invoice_native.pdf" in {p["filename"] for p in down} and all(p["fallback"] for p in down)
+    assert "contract.txt" not in {p["filename"] for p in provs}
+    assert any(not p["fallback"] for p in provs)  # the other documents still got the model's answer
