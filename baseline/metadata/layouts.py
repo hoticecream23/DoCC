@@ -61,10 +61,11 @@ OTHER_DOCUMENT_QUALIFIERS = frozenset(
         "linked",
     }
 )
-_QUALIFIER_BEFORE = re.compile(r"([^\W\d_]+)\.? ?$")
-_LABEL_JOIN = re.compile(r"\s*[&/]\s*|\s+and\s+", re.IGNORECASE)
+_QUALIFIER_BEFORE = re.compile(r"(?<![^\W\d_])([^\W\d_]+)\.? ?$")  # tried at word starts only
+# Leading spaces are taken from the start of their run only, so a long run is read once, not once per space.
+_LABEL_JOIN = re.compile(r"(?:(?<!\s)\s+)?[&/]\s*|(?<!\s)\s+and\s+", re.IGNORECASE)
 # Value splitters for a combined label, tried in order until the counts agree.
-_VALUE_SPLITS = (re.compile(r"\s+/\s+|\s{2,}|\s*,\s*"), re.compile(r"\s*/\s*"))
+_VALUE_SPLITS = (re.compile(r"\s+/\s+|\s{2,}|\s*,\s*"), re.compile(r"(?:(?<!\s)\s+)?/\s*"))
 # Label word separator: a dot and/or spaces, or nothing before "#".
 _WORD_GAP = r"(?:[ \t]*\.[ \t]*|[ \t]+|(?=#))"
 
@@ -121,16 +122,16 @@ def label_patterns(spec: dict[str, Any]) -> list[re.Pattern[str]]:
 def _value_span(ctx: _Ctx, start: int, end: int, windowed: bool = False) -> Span | None:
     """Span of the value pattern's first match inside view[start:end] (group 1 when it has one).
 
-    Windowed, the match must start within ctx.window of start and may run
+    Windowed, the value must start within ctx.window of start and may run
     WINDOW_MARGIN past it; a slice cut at the window lets $ or a lookahead
     pass mid-token (15/03/2025 read as 15/03/20).
     """
     if windowed:
         end = min(end, start + ctx.window + WINDOW_MARGIN)
     m = ctx.value_rx.search(ctx.view[start:end])
-    if not m or (windowed and m.start() >= ctx.window):
+    group = 1 if m and m.lastindex else 0
+    if not m or (windowed and m.start(group) >= ctx.window):
         return None
-    group = 1 if m.lastindex else 0
     return start + m.start(group), start + m.end(group)
 
 
@@ -199,8 +200,14 @@ def _header_hit(ctx: _Ctx, label: re.Match[str], line_start: int) -> Span | None
     single-spaced header splits into known labels, and its value row into as many
     space-separated tokens. The paired cell must fit the value pattern; no other cell is taken.
     """
+    # ponytail: rows are read whole, so a label more than WINDOW_MARGIN into its line, or a
+    # row longer than twice that, is running text and never paired; raise the bound for wider tables.
+    if line_start and ctx.view[line_start - 1] != "\n":
+        return None
     line_end = _line_end(ctx.view, label.end())
     start, end = _next_line(ctx.view, line_end)
+    if max(line_end - line_start, end - start) > 2 * WINDOW_MARGIN:
+        return None
     cells = _row(ctx.view, line_start, line_end)
     row = _row(ctx.view, start, end) or _cells(ctx.view, start, end, _GAP_SPLIT)
     if cells is None:
@@ -280,7 +287,9 @@ def _label_hits(ctx: _Ctx, spec: dict[str, Any], rejected: Callable[[int, int], 
         for label in rx.finditer(ctx.view):
             if rejected(label.start(), label.end()):
                 continue
-            line_start = ctx.view.rfind("\n", 0, label.start()) + 1
+            # The line is read at most WINDOW_MARGIN back, so a long one-line text is not rescanned per label.
+            near = max(0, label.start() - WINDOW_MARGIN)
+            line_start = ctx.view.rfind("\n", near, label.start()) + 1 or near
             before = ctx.view[line_start : label.start()]
             qualifier = _QUALIFIER_BEFORE.search(before)
             if qualifier and qualifier.group(1).lower() in OTHER_DOCUMENT_QUALIFIERS:

@@ -31,6 +31,14 @@ def _fields(cfg, text):
     return {f.field: f.normalized_value for f in fields}
 
 
+def test_a_long_case_type_is_read_whole_from_its_first_word(cfg):
+    """A case type over 80 characters was cut mid-word ("EOUS APPLICATION ... 1234 of 2020")."""
+    case = "CRIMINAL MISCELLANEOUS APPLICATION FOR SUSPENSION OF SENTENCE AND GRANT OF BAIL PENDING APPEAL"
+    case += " No. 1234 of 2020"
+    text = "IN THE HIGH COURT OF JUDICATURE AT BOMBAY\nCase No.: " + case + "\n"
+    assert _fields(cfg, text)["case_number"] == case.upper()
+
+
 def test_a_modern_high_court_header(cfg):
     got = _fields(cfg, KARNATAKA)
     assert got["petitioner"] == "Mr. P S Manjunath"

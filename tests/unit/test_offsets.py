@@ -164,9 +164,39 @@ def test_a_label_followed_by_a_megabyte_without_a_value_reads_only_a_bounded_sli
     assert time.perf_counter() - start < 10
 
 
+def test_a_value_far_past_the_window_is_not_read_through_a_caret_prefix(cfg):
+    """The window bounds the value start: a ^ pattern took a number 150 spaces past the label."""
+    full = "Invoice No:" + " " * 150 + "4500012345\nTotal: 100.00\n"
+    fields, _ = extract_fields(full, [full], cfg, doc_class="invoice")
+    assert [f.value for f in fields if f.field == "invoice_number"] == []
+
+
+def test_a_long_one_line_text_is_not_rescanned_for_every_label(cfg):
+    """200 KB with no line breaks and a refused "Sub Total" in every row took 33 s."""
+    total = next(f for f in cfg.field_defs if f["name"] == "total_amount")
+    one = replace(cfg, fields={**cfg.fields, "fields": [total], "templates": []})
+    full = "Item 4471 Steel bolts M8 x 40 qty 200 unit 0.35 amount 70.00 | Sub Total: 70.00 | Total Qty 200 | " * 2000
+    start = time.perf_counter()
+    extract_fields(full, [full], one, doc_class="invoice")
+    assert time.perf_counter() - start < 5
+
+
+def test_an_email_is_read_from_the_start_of_its_run_or_not_at_all(cfg):
+    """A local part over 64 characters gave a suffix starting with a dot, marked validated."""
+    email = next(f for f in cfg.field_defs if f["name"] == "email")
+    one = replace(cfg, fields={**cfg.fields, "fields": [email], "templates": []})
+
+    def read(full):
+        return [(f.value, f.validated) for f in extract_fields(full, [full], one, doc_class="invoice")[0]]
+
+    assert read("Forqueries.contact.the.accounts.receivable.team.at.head.office.or.write.to.billing@alnoor.ae\n") == []
+    assert read("Email: .billing@alnoor.ae\n") == [("billing@alnoor.ae", True)]
+
+
 def test_every_field_regex_stays_fast_on_long_runs(cfg):
-    """Quantifiers over overlapping classes took seconds on 5,000 spaces, digits or "vs" words."""
+    """Quantifiers over overlapping classes took seconds on 5,000 spaces, digits, dashes or "vs" words."""
     texts = [" " * 5000, "1" * 5000, "a" * 5000, "A" + "1" * 5000, "A1 " * 1700, "a vs " * 1000, "1." * 2500]
+    texts.append("-" * 5000)
     keys = ("regex", "value_regex", "reject_before", "reject_after", "reject_value")
     for fdef in cfg.field_defs:
         for spec in (fdef.get("pattern") or {}, fdef.get("anchor") or {}):

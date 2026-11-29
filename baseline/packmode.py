@@ -95,9 +95,11 @@ SHAPE_BY_NAME = {"vendor name": "vendor_name", "supplier name": "vendor_name", "
 SHAPE_BY_DTYPE = {"date": "invoice_date", "number": "total_amount"}
 SHAPE_KEYS = ("value_regex", "window", "direction", "ignorecase")
 # Identifier value: right after the label, has a digit (any script), keeps leading zeros and separators.
-ID_VALUE_REGEX = r"^[\s:.#\[-]*((?=\S*\d)[^\W_](?:[\w/.,-]*[^\W_])?)"
+# The first character is checked before the digit lookahead, so a run of dashes is not rescanned.
+ID_VALUE_REGEX = r"^[\s:.#\[-]*((?=[^\W_])(?=\S*\d)[^\W_](?:[\w/.,-]*[^\W_])?)"
 # Free text value: the rest of the label's line after separators; it holds at least one letter or digit.
-TEXT_VALUE_REGEX = r"^[ \t:#.=|-]*(?=[^\n]{0,80}[^\W_])([^\s:#.=|-][^\n]{0,79}?)[ \t]*(?:\n|$)"
+# A line longer than 80 characters is cut at the last word end within them.
+TEXT_VALUE_REGEX = r"^[ \t:#.=|-]*(?=[^\n]{0,80}[^\W_])([^\s:#.=|-][^\n]{0,79}(?<=\S))(?!\S)"
 # Borrowed value patterns are widened: any decimal digit, and the Arabic separators in numbers.
 WIDEN_PATTERN = (("0-9", r"\d"), (r"\.", "[.\u066b]"), ("(?:,", "(?:[,\u066c\u060c]"))
 VALUE_WINDOW = 60

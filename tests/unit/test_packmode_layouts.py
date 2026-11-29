@@ -1,5 +1,6 @@
 """Pack-mode label matching, value layouts, digits and number kinds, from the second-pass review inputs."""
 
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -56,6 +57,25 @@ def test_a_phrase_only_match_is_kept_at_review_confidence(cfg):
 def test_a_value_across_the_window_edge_is_read_whole(cfg):
     """A cut at the window edge let 15/03/2025 read as 15/03/20 (2020)."""
     assert _read(cfg, "Date", "Date:" + " " * 51 + "15/03/2025", "date")[0] == "15/03/2025"
+
+
+def test_a_value_far_past_the_window_on_the_label_line_is_not_read(cfg):
+    """The window bounds the value start, not the match start that a ^ pattern fixes at the label."""
+    assert _read(cfg, "Invoice No", "Invoice No" + " " * 150 + "05/11/2026\n", role="key") is None
+
+
+def test_a_long_free_text_value_is_cut_at_a_word_end(cfg):
+    """A free text line over 80 characters gave nothing; it is cut at the last word end within 80."""
+    cut = "Renewal of the commercial lease agreement for warehouse No. 14 in Jebel Ali Free"
+    assert _read(cfg, "Subject", "Subject: " + cut + " Zone, Dubai\n")[0] == cut
+
+
+def test_a_long_one_line_text_is_not_rescanned_for_every_label(cfg):
+    """Each label hit read its whole line; 100 KB with no line breaks took 24 s."""
+    text = "Invoice No: Invoice Date: Total: Case No: Email: Subject: " * 1750
+    start = time.perf_counter()
+    _read(cfg, "Invoice No", text, role="key")
+    assert time.perf_counter() - start < 5
 
 
 def test_a_value_on_the_next_line_is_read(cfg):

@@ -44,7 +44,9 @@ classes:
       # "Due upon receipt" is a payment term printed on invoices. Matching the
       # bare word made 1-28-2026m3.pdf, an insurance invoice, score 0.87 as a
       # receipt on "UPON RECEIPT" plus "AMOUNT PAID".
-      - {kind: regex, pattern: '(?<!upon\s)(?<!upon\sthe\s)\breceipt\b[\s\S]{0,3000}?\b(?:amount\s+paid|received\s+from|received\s+with\s+thanks)\b', scope: anywhere, specificity: 0.87}
+      # The search from one receipt stops at the next one, which is tried in
+      # turn, so a page full of "receipt" is read once; the verdict is the same.
+      - {kind: regex, pattern: '(?<!upon\s)(?<!upon\sthe\s)\breceipt\b(?:(?!(?<!upon\s)(?<!upon\sthe\s)\breceipt\b)[\s\S]){0,3000}?\b(?:amount\s+paid|received\s+from|received\s+with\s+thanks)\b', scope: anywhere, specificity: 0.87}
       - {kind: keywords, any: [receipt, "thank you for your payment"], scope: header, specificity: 0.55}
       # A title line naming the kind of receipt. The phrase must end its line:
       # a title stands alone, a sentence on an invoice ("service receipt will

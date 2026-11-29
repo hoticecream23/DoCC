@@ -410,6 +410,7 @@ def test_the_receipt_and_tax_form_markers_stay_linear(cfg):
         "cash\n" * 40000,
         "cash\nchange x\n" * 15000,
         "rounding " * 25000,
+        "receipt " * 25000,  # each receipt read up to 3,000 characters on: 1.7 s
         "cash" + " " * 50000 + "x",
         "cash  \n" * 5000 + "x",
     ):

@@ -69,9 +69,10 @@ fields:
     normalizer: lower_strip
     strategies: [pattern]
     pattern:
-      # A local part is at most 64 characters (RFC 5321). The bound stops a long
-      # run of dots and digits being rescanned from every word boundary.
-      regex: '\b([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b'
+      # A local part is at most 64 characters (RFC 5321). It is read from the start
+      # of its run only, past any leading dots or signs as \b did, so a longer run
+      # gives nothing (never a suffix) and is not rescanned from every boundary.
+      regex: '(?<![\w.%+-])[.%+-]*([A-Za-z0-9_][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b'
       validator: email
       confidence_validated: 0.95
       confidence_unvalidated: 0.4
@@ -111,7 +112,9 @@ fields:
       # COUNTER is not read.
       # ponytail: positional pairing on flattened text; use bbox columns if
       # a layout puts values in a different order than their labels.
-      value_regex: '^(?:[\s:.#\[-]*(?:[A-Z]{1,3} )?|[ .:#-]*\n(?:(?:[A-Z][A-Z .]*:?[ ]*\n){1,3}[ ]*:[ ]*|(?:[A-Z][A-Z .]*:[ ]*\n){1,3}[ ]*))((?=[A-Z0-9/_-]*[0-9])[A-Z0-9][A-Z0-9/_-]{2,30})'
+      # The first character is checked before the digit lookahead, so a long
+      # run of dashes is not rescanned at every step back.
+      value_regex: '^(?:[\s:.#\[-]*(?:[A-Z]{1,3} )?|[ .:#-]*\n(?:(?:[A-Z][A-Z .]*:?[ ]*\n){1,3}[ ]*:[ ]*|(?:[A-Z][A-Z .]*:[ ]*\n){1,3}[ ]*))((?=[A-Z0-9])(?=[A-Z0-9/_-]*[0-9])[A-Z0-9][A-Z0-9/_-]{2,30})'
       # A date is never the number: a blank INVOICE NO over DATE puts the
       # date first in the value block. Same regex as invoice_date.
       reject_value: &date_value '([0-9]{4}[/.-][0-9]{1,2}[/.-][0-9]{1,2}|[0-9]{1,2}[/.-][0-9]{1,2}[/.-](?:[0-9]{4}|[0-9]{2})(?![0-9])|[0-9]{1,2}[\s/-]*(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[A-Za-z]{0,6}\.?,?[\s/-]*(?:[0-9]{4}|[0-9]{2})(?![0-9]))'
@@ -427,9 +430,10 @@ fields:
     anchor:
       window: 60
       direction: after
-      # Up to 80 characters before the number and between it and the year; the
-      # number is taken whole, so a long run of digits or letters is read once.
-      value_regex: '(?<!\s)[ \t]*(?![ \t]):?\s*([A-Za-z][^0-9\n]{0,80}[0-9]+(?![0-9])[^\n]{0,80}?(?:of[ \t]+|/)[0-9]{4})'
+      # The case type starts at a word start and runs up to 200 characters before
+      # the number, up to 80 between it and the year; the number is taken whole,
+      # so a long run of digits or letters is read once.
+      value_regex: '(?<!\s)[ \t]*(?![ \t]):?\s*((?<![A-Za-z])[A-Za-z][^0-9\n]{0,200}[0-9]+(?![0-9])[^\n]{0,80}?(?:of[ \t]+|/)[0-9]{4})'
       labels:
         - {text: "case no", specificity: 0.95}
     pattern:

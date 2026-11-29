@@ -129,14 +129,17 @@ def _pattern_candidates(full: str, fdef: dict[str, Any], limit: int) -> list[Can
 def _label_rejected(full: str, low: str, pos: int, label_end: int, spec: dict[str, Any]) -> bool:
     """True if the label's own line says it is a different quantity.
 
-    Typical rejections are "sub" before "total" and "qty" after it.
+    Typical rejections are "sub" before "total" and "qty" after it. The line
+    is read at most WINDOW_MARGIN characters each side of the label, so a long
+    one-line text is not rescanned for every label.
     """
     rej_before = spec.get("reject_before")
     rej_after = spec.get("reject_after")
-    line_start = full.rfind("\n", 0, pos) + 1
-    line_end = full.find("\n", label_end)
+    near = max(0, pos - layouts.WINDOW_MARGIN)
+    line_start = full.rfind("\n", near, pos) + 1 or near
+    line_end = full.find("\n", label_end, label_end + layouts.WINDOW_MARGIN)
     if line_end < 0:
-        line_end = len(full)
+        line_end = label_end + layouts.WINDOW_MARGIN
     return bool(
         (rej_before and _compile(rej_before).search(low[line_start:pos]))
         or (rej_after and _compile(rej_after).match(low[label_end:line_end]))
@@ -149,14 +152,16 @@ def _anchor_hits(
     """Value matches near one label hit, after it and/or before it."""
     hits: list[_AnchorHit] = []
     if direction in ("after", "both"):
-        # Bound the match start by the window, and let the match run up to
+        # Bound the value start by the window, and let the match run up to
         # WINDOW_MARGIN past it: a slice cut at the window lets $ or a
         # lookahead pass mid-token (15/03/2025 read as 15/03/20). The slice
-        # still starts at label_end so a ^ in the value pattern anchors there.
+        # still starts at label_end so a ^ in the value pattern anchors there;
+        # the value (group 1) start is checked, not the match start, which a ^ fixes at 0.
         match = value_rx.search(full[label_end : label_end + window + layouts.WINDOW_MARGIN])
-        if match and match.start() < window:
+        if match:
             s, e, val = _span_of(match)
-            hits.append((label_end + s, label_end + e, val, s))
+            if s < window:
+                hits.append((label_end + s, label_end + e, val, s))
     if direction in ("before", "both"):
         seg_start = max(0, pos - window)
         matches = list(value_rx.finditer(full[seg_start:pos]))
