@@ -97,6 +97,20 @@ def test_records_with_errors_are_replaced_on_resume_not_appended(twin_pack, pcfg
     assert again["written"] == first["written"] and sorted(stems) == sorted(set(stems)) and len(prov) == len(stems)
 
 
+def test_an_errored_twin_leaves_one_provenance_line_after_its_retry(twin_pack, pcfg, ccfg, tmp_path):
+    out = tmp_path / "out.jsonl"
+    prov = out.with_name(out.name + ".provenance")
+    _run(twin_pack[1], out, pcfg, ccfg)
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        if Path(row["filename"]).stem == TWIN[0]:  # shares its doc_id with a000000000000001
+            row["diagnostics"]["errors"] = ["cascade: VLMTimeout: read timed out"]
+    out.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8", newline="")
+    _run(twin_pack[1], out, pcfg, ccfg)
+    provs = [Path(json.loads(line)["filename"]).stem for line in prov.read_text(encoding="utf-8").splitlines()]
+    assert provs.count(TWIN[0]) == 1 and sorted(provs) == sorted(_stems(out))
+
+
 def test_resuming_into_another_cabinets_output_is_refused(twin_pack, pcfg, ccfg, tmp_path):
     out = tmp_path / "out.jsonl"
     out.write_text(json.dumps({"doc_id": "x", "cabinet_id": "elsewhere", "filename": "x.pdf"}) + "\n", encoding="utf-8")

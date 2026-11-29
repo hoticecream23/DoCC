@@ -403,13 +403,18 @@ def process_document(
 
 
 def _prepare_resume(out_path: Path, prov_path: Path) -> set[str]:
-    """Repair the output pair after a crash and return the doc_ids already done."""
+    """Repair the output pair after a crash and return the doc_ids already done.
+
+    A provenance line stays only while a result line has its doc_id and filename: byte-identical
+    pack twins share a doc_id, so a dropped twin's line would otherwise survive its retry.
+    """
     cut_partial_tail(out_path)
     cut_partial_tail(prov_path)
     done = baseline_pipeline.existing_doc_ids(out_path)
     if prov_path.exists():
-        lines = prov_path.read_text(encoding="utf-8").splitlines(keepends=True)
-        kept = [line for line in lines if _prov_doc_id(line) in done]
+        results = set(map(_doc_key, _jsonl_lines(out_path))) - {None}
+        lines = _jsonl_lines(prov_path)
+        kept = [line for line in lines if _doc_key(line) in results]
         if len(kept) != len(lines):
             log.warning("dropping provenance lines with no result", extra={"count": len(lines) - len(kept)})
             with atomic_open(prov_path, newline="\n") as prov_fh:
@@ -417,10 +422,18 @@ def _prepare_resume(out_path: Path, prov_path: Path) -> set[str]:
     return done
 
 
-def _prov_doc_id(line: str) -> str | None:
+def _jsonl_lines(path: Path) -> list[str]:
+    """The lines of a JSONL file split on newlines only; str.splitlines also cuts at a raw U+2028 in a JSON string."""
+    if not path.exists():
+        return []
+    with open(path, encoding="utf-8", newline="\n") as fh:
+        return list(fh)
+
+
+def _doc_key(line: str) -> tuple[str, str] | None:
     try:
-        doc_id: str | None = json.loads(line)["doc_id"]
-        return doc_id
+        row = json.loads(line)
+        return row["doc_id"], row["filename"]
     except (ValueError, KeyError, TypeError):
         return None
 

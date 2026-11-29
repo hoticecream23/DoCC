@@ -273,11 +273,18 @@ PDF_POINTS_PER_INCH = 72.0  # page_sizes are in PDF points; a render at dpi is d
 
 
 def _render(page: Any, dpi: int) -> PILImage.Image:
-    """Page to an RGB PIL image, straight from the pixmap buffer."""
+    """Page to an RGB PIL image, straight from the pixmap buffer, under PYMUPDF_LOCK.
+
+    frombytes copies the samples and the pixmap is dropped before the lock is, so the image
+    shares nothing with PyMuPDF and the OCR of it runs without the lock.
+    """
     from PIL import Image
 
-    pix = page.get_pixmap(dpi=dpi, alpha=False)
-    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    with PYMUPDF_LOCK:
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        del pix
+    return img
 
 
 def _submit_ocr(pool: ThreadPoolExecutor, page: Any, dpi: int, opts: dict[str, Any]) -> Future[OCRPage]:
@@ -347,7 +354,8 @@ def _add_native_page(
     res.page_sizes.append(size)
     if not po.capture:
         return
-    raw = sorted(page.get_text("words"), key=lambda w: (w[5], w[6], w[7]))
+    with PYMUPDF_LOCK:
+        raw = sorted(page.get_text("words"), key=lambda w: (w[5], w[6], w[7]))
     for w, off in zip(raw, _map_words_to_offsets(native, raw), strict=True):
         res.words.append(
             WordBox(
@@ -410,28 +418,36 @@ def _extract_pdf(path: Path, cfg: Config, res: ExtractionResult) -> None:
     import fitz
 
     po = _PdfOpts.from_config(cfg)
-    # ponytail: the lock is held while this file's scanned pages are OCRed, so other threads' PyMuPDF
-    # calls wait; render the scanned pages under the lock and OCR them after it if that matters.
-    with ThreadPoolExecutor(po.threads) as pool, PYMUPDF_LOCK, fitz.open(path) as doc:
-        count = _page_limit(cfg, doc.page_count, res)
-        natives = [_sanitize(doc.load_page(p).get_text("text") or "") for p in range(count)]
-        scanned = iter([p for p, t in enumerate(natives) if po.is_thin(t)])
-        pending: dict[int, Future[OCRPage]] = {}
+    # PyMuPDF calls, and the drop of the pages they return, hold PYMUPDF_LOCK; the OCR waits do not,
+    # so another thread's PDF does not wait for this file's OCR. Closing the document erases its pages.
+    with PYMUPDF_LOCK:
+        doc = fitz.open(path)
+    try:
+        with ThreadPoolExecutor(po.threads) as pool:
+            with PYMUPDF_LOCK:
+                count = _page_limit(cfg, doc.page_count, res)
+                natives = [_sanitize(doc.load_page(p).get_text("text") or "") for p in range(count)]
+            scanned = iter([p for p, t in enumerate(natives) if po.is_thin(t)])
+            pending: dict[int, Future[OCRPage]] = {}
 
-        for pno in range(count):
-            page = doc.load_page(pno)
-            # Each add appends the size with the page, so a raise mid-page cannot leave the lists out of step.
-            size = (float(page.rect.width), float(page.rect.height))
-            if not po.is_thin(natives[pno]):
-                _add_native_page(res, page, natives[pno], pno, po, size)
-                continue
-            # Thin or empty text layer, so treat the page as scanned.
-            # Keep up to `threads` scanned pages in flight. Rendering stays on
-            # this thread because PyMuPDF is not thread safe; Tesseract runs
-            # as a subprocess, so the pool threads overlap for real.
-            while len(pending) < po.threads and (nxt := next(scanned, None)) is not None:
-                pending[nxt] = _submit_ocr(pool, doc.load_page(nxt), po.dpi, po.ocr)
-            _add_ocr_page(res, pending.pop(pno), natives[pno], pno, po, size)
+            for pno in range(count):
+                thin = po.is_thin(natives[pno])
+                with PYMUPDF_LOCK:
+                    page = doc.load_page(pno)
+                    # Each add appends the size with the page, so a raise mid-page cannot leave the lists out of step.
+                    size = (float(page.rect.width), float(page.rect.height))
+                    # A thin or empty text layer means a scanned page. Keep up to `threads` scanned
+                    # pages in flight. Rendering stays on this thread because PyMuPDF is not thread
+                    # safe; Tesseract runs as a subprocess, so the pool threads overlap for real.
+                    while thin and len(pending) < po.threads and (nxt := next(scanned, None)) is not None:
+                        pending[nxt] = _submit_ocr(pool, doc.load_page(nxt), po.dpi, po.ocr)
+                if thin:
+                    _add_ocr_page(res, pending.pop(pno), natives[pno], pno, po, size)
+                else:
+                    _add_native_page(res, page, natives[pno], pno, po, size)
+    finally:
+        with PYMUPDF_LOCK:
+            doc.close()
 
 
 def _rescue_page(

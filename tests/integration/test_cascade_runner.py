@@ -138,6 +138,18 @@ def test_image_mode_text_past_the_budget_of_a_page_with_no_image_is_not_sent(cfg
     assert not [m for m in r.record.metadata if m.method is MetadataMethod.VLM_RULE_AGREE]
 
 
+def test_resume_keeps_a_provenance_line_with_a_line_separator_in_a_value(tmp_path):
+    from cascade.runner import _prepare_resume
+
+    out, prov = tmp_path / "out.jsonl", tmp_path / "out.jsonl.provenance"
+    out.write_text(json.dumps({"doc_id": "d1", "filename": "a.pdf"}) + "\n", encoding="utf-8", newline="")
+    # ensure_ascii=False, as the runner writes it, leaves U+2028 raw; str.splitlines would cut the line there.
+    line = json.dumps({"doc_id": "d1", "filename": "a.pdf", "errors": ["a\u2028b"]}, ensure_ascii=False) + "\n"
+    prov.write_bytes(line.encode("utf-8"))
+    assert _prepare_resume(out, prov) == {"d1"}
+    assert prov.read_bytes() == line.encode("utf-8")
+
+
 def test_batch_writes_one_record_and_one_provenance_line_per_document(corpus, cfg, ccfg, tmp_path):
     from cascade.runner import run_batch
 

@@ -126,3 +126,29 @@ def test_a_raise_in_ocr_word_capture_keeps_the_page_once(cfg, tmp_path, monkeypa
     res = extract_mod.extract(pdf, cfg)
     assert res.errors
     assert len(res.pages) == len(res.page_sizes) == len(res.page_methods) == len(res.page_confidences) == 1
+
+
+def test_a_native_pdf_is_read_while_another_thread_waits_on_ocr(corpus, cfg, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from baseline.ocr import OCRPage
+
+    started, release = threading.Event(), threading.Event()
+
+    def held_ocr(image, opts):
+        started.set()
+        release.wait(30)
+        return OCRPage(text="", words=[])
+
+    monkeypatch.setattr(extract_mod, "_ocr_image", held_ocr)
+    with ThreadPoolExecutor(2) as pool:
+        scanned = pool.submit(extract_mod.extract, corpus / "receipt_scanned.pdf", cfg)
+        assert started.wait(30)
+        native = pool.submit(extract_mod.extract, corpus / "invoice_native.pdf", cfg)
+        try:
+            # Held PYMUPDF_LOCK across the OCR wait would block this read until the OCR returns.
+            assert native.result(timeout=10).pages
+        finally:
+            release.set()
+        assert scanned.result().pages
