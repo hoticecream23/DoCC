@@ -12,6 +12,7 @@ shared helpers into a third module that every route imports.
 from __future__ import annotations
 
 import os
+import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +35,9 @@ DOCX_EXT = {".docx"}
 TEXT_EXT = {".txt", ".md"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 SUPPORTED_EXT = PDF_EXT | DOCX_EXT | TEXT_EXT | IMAGE_EXT
+# PyMuPDF is not thread safe, so every thread takes this lock around its PyMuPDF calls:
+# here, in cascade page rendering and in the demo's page rendering.
+PYMUPDF_LOCK = threading.RLock()
 
 
 @dataclass
@@ -406,7 +410,9 @@ def _extract_pdf(path: Path, cfg: Config, res: ExtractionResult) -> None:
     import fitz
 
     po = _PdfOpts.from_config(cfg)
-    with fitz.open(path) as doc, ThreadPoolExecutor(po.threads) as pool:
+    # ponytail: the lock is held while this file's scanned pages are OCRed, so other threads' PyMuPDF
+    # calls wait; render the scanned pages under the lock and OCR them after it if that matters.
+    with ThreadPoolExecutor(po.threads) as pool, PYMUPDF_LOCK, fitz.open(path) as doc:
         count = _page_limit(cfg, doc.page_count, res)
         natives = [_sanitize(doc.load_page(p).get_text("text") or "") for p in range(count)]
         scanned = iter([p for p, t in enumerate(natives) if po.is_thin(t)])

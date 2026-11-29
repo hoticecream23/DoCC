@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from baseline.config import Config, load_config_cached
 from baseline.errors import BadInput, ConfigError, Unavailable
+from baseline.extract import PYMUPDF_LOCK
 from baseline.pipeline import Models, process_document
 from cascade.config import CascadeConfig, VLMSettings, load_cascade_config, require_model, vlm_settings
 from cascade.runner import process_document as cascade_process
@@ -103,7 +104,7 @@ def render_pages(path: Path) -> list[PageImage]:
         import fitz
 
         out = []
-        with fitz.open(path) as doc:
+        with PYMUPDF_LOCK, fitz.open(path) as doc:
             for i, page in enumerate(doc):
                 if i >= MAX_PAGES:
                     break

@@ -12,7 +12,7 @@ import io
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from baseline.extract import IMAGE_EXT, PDF_EXT
+from baseline.extract import IMAGE_EXT, PDF_EXT, PYMUPDF_LOCK
 
 if TYPE_CHECKING:
     from PIL.Image import Image as PILImage
@@ -37,7 +37,7 @@ def _pdf(path: Path, max_pages: int, dpi: int, max_long_edge: int) -> list[bytes
     from PIL import Image
 
     out: list[bytes] = []
-    with fitz.open(path) as doc:
+    with PYMUPDF_LOCK, fitz.open(path) as doc:
         for i in range(min(doc.page_count, max_pages)):
             pix = doc[i].get_pixmap(dpi=dpi, alpha=False)
             img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)

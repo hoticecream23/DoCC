@@ -122,6 +122,22 @@ def test_a_document_with_no_image_is_sent_as_text_only(corpus, cfg, ccfg):
     assert r.provenance["images_sent"] == 0 and r.provenance["pages_sent"] == 1
 
 
+def test_image_mode_text_past_the_budget_of_a_page_with_no_image_is_not_sent(cfg, ccfg, tmp_path):
+    from cascade.runner import process_document
+
+    value = "INV-2024-0099"
+    small = ccfg.model_copy(update={"render": ccfg.render.model_copy(update={"max_text_chars": 200})})
+    path = tmp_path / "long_invoice.txt"
+    path.write_text("TAX INVOICE\n" + "Item line, quantity 1, rate 100.00\n" * 20 + f"Invoice No: {value}\n", "utf-8")
+    seen = []
+    backend = FakeBackend(lambda text: seen.append(text) or {"class": "invoice", "fields": {"invoice_number": [value]}})
+    r = process_document(path, cfg, small, backend)
+    assert value not in seen[0] and r.provenance["images_sent"] == 0
+    outcomes = [p["outcome"] for p in r.provenance["fields"] if p.get("vlm_value") == value]
+    assert outcomes == ["not_sent"]
+    assert not [m for m in r.record.metadata if m.method is MetadataMethod.VLM_RULE_AGREE]
+
+
 def test_batch_writes_one_record_and_one_provenance_line_per_document(corpus, cfg, ccfg, tmp_path):
     from cascade.runner import run_batch
 

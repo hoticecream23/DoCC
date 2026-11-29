@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -73,9 +72,6 @@ log = get_logger(__name__)
 _BUGS = (TypeError, AttributeError, NameError, AssertionError)
 # Exception messages can quote the document, so logs keep only this many characters.
 ERROR_MESSAGE_CHARS = 200
-# PyMuPDF is not thread safe, so with --workers the baseline and page rendering take turns; the model calls overlap.
-# ponytail: one lock over the whole baseline, so OCR of one document blocks the others' baseline step.
-_FITZ_LOCK = threading.Lock()
 
 T = TypeVar("T")
 
@@ -223,9 +219,17 @@ def _record_plan(prov: Provenance, plan: TextPlan) -> None:
     prov["text_truncated"], prov["text_chars_sent"] = plan.truncated, plan.chars
 
 
-def _first_pages(pages: list[str], n: int) -> TextPlan:
-    """The plan of an image-mode request: the first n pages in full, the rest not sent."""
-    kept = [len(p) if i < n else 0 for i, p in enumerate(pages)]
+def _first_pages(pages: list[str], n: int, images: int, max_text_chars: int) -> TextPlan:
+    """The plan of an image-mode request of the first n pages, with the first `images` page images.
+
+    A page whose image was sent counts in full. Any other page counts as far as its text was sent:
+    build_messages sends the head of each page while max_text_chars lasts, and this walks it the same way.
+    """
+    budget, kept = max_text_chars, []
+    for i, p in enumerate(pages):
+        head = min(len(p), budget) if i < n else 0
+        budget -= head
+        kept.append(len(p) if i < images else head)
     return TextPlan(kept, list(range(min(n, len(pages)))), sum(kept) < sum(map(len, pages)), sum(kept))
 
 
@@ -270,8 +274,7 @@ def _ask_model(
         return _ask_text(base, cfg, ccfg, backend, prov, timed)
     r = ccfg.render
     multi = bool(cfg.extract_opts().get("multi_frame_images", False))
-    with _FITZ_LOCK:
-        images = timed("render", lambda: render_pages(path, r.max_pages, r.dpi, r.max_long_edge, multi))
+    images = timed("render", lambda: render_pages(path, r.max_pages, r.dpi, r.max_long_edge, multi))
     sent = base.text.pages[: r.max_pages]
     prov["pages_sent"], prov["images_sent"] = len(sent), len(images)
     if not images and not base.text.full.strip():
@@ -287,7 +290,7 @@ def _ask_model(
         prov["reduced_pages"], prov["pages_sent"], prov["images_sent"] = n, len(sent), len(images)
         retry = build_messages(cfg, sent, images, r.max_text_chars)
         reply = timed("vlm", lambda: backend.complete(retry, response_schema(cfg)))
-    return reply, _first_pages(base.text.pages, len(sent))
+    return reply, _first_pages(base.text.pages, len(sent), len(images), r.max_text_chars)
 
 
 def _decide(
@@ -374,8 +377,7 @@ def process_document(
         Exception: Only if the baseline cannot read the file at all.
     """
     p = Path(path)
-    with _FITZ_LOCK:
-        base, sidecar = baseline_pipeline.process_document(p, cfg, models, cabinet_id, doc_id)
+    base, sidecar = baseline_pipeline.process_document(p, cfg, models, cabinet_id, doc_id)
     timed = _Timer(bool(cfg.pipeline.get("runtime", {}).get("deterministic_timings", False)))
     prov = _new_provenance(base, timed.timings)
     if packmode.is_active(cfg):
@@ -499,13 +501,19 @@ def _start_batch(
     """Scan the input (a pack run reads its manifest), repair the outputs for resume, and start the counts.
 
     A pack run resumes by file stem, so byte-identical manifest documents each get a record,
-    and refuses an output file written for another cabinet.
+    refuses an output file written for another cabinet, and drops records with errors (and so
+    their provenance) so they run again with one line each.
     """
-    paths, excluded = (packmode.inputs(cfg, input_dir), {}) if packmode.is_active(cfg) else scan_documents(input_dir)
+    pack = packmode.is_active(cfg)
+    paths, excluded = (packmode.inputs(cfg, input_dir), {}) if pack else scan_documents(input_dir)
     skip: set[str] = set()
     if resume:
-        skip = _prepare_resume(out_path, prov_path)
-        skip = packmode.done_keys(out_path, cfg) if packmode.is_active(cfg) else skip
+        if pack:
+            cut_partial_tail(out_path)
+            skip = packmode.done_keys(out_path, cfg)
+            packmode.drop_errored(out_path, {p.stem for p in paths})
+        done = _prepare_resume(out_path, prov_path)
+        skip = skip if pack else done
     excluded_counts = {reason: len(items) for reason, items in sorted(excluded.items())}
     stats = BatchStats(found=len(paths), skipped=0, written=0, failed=0, fallback=0, excluded=excluded_counts)
     return paths, skip, stats
@@ -542,7 +550,8 @@ def run_batch(
     """Process a directory into JSONL plus a provenance sidecar. Resumable.
 
     With workers above 1, documents are processed in threads; lines and store writes stay on this
-    thread, in input order, so the output matches a run with one worker.
+    thread, in input order, so the output matches a run with one worker. PyMuPDF calls take turns
+    on baseline.extract.PYMUPDF_LOCK; the model calls overlap.
 
     Args:
         input_dir: Directory of documents.

@@ -77,6 +77,26 @@ def test_a_restart_after_a_crash_neither_duplicates_nor_skips(twin_pack, pcfg, c
     assert again["written"] == 2 and sorted(stems) == sorted(set(stems)) and len(stems) == first["written"]
 
 
+class BrokenBackend:
+    """Answers something that is not JSON, so every document falls back with an error."""
+
+    def complete(self, messages, schema):
+        from cascade.vlm import VLMReply
+
+        return VLMReply("not json", "fake", "stop")
+
+
+def test_records_with_errors_are_replaced_on_resume_not_appended(twin_pack, pcfg, ccfg, tmp_path):
+    from cascade.runner import run_batch
+
+    out = tmp_path / "out.jsonl"
+    first = run_batch(twin_pack[1], out, pcfg, ccfg, BrokenBackend())
+    again = _run(twin_pack[1], out, pcfg, ccfg)
+    stems = _stems(out)
+    prov = out.with_name(out.name + ".provenance").read_text(encoding="utf-8").splitlines()
+    assert again["written"] == first["written"] and sorted(stems) == sorted(set(stems)) and len(prov) == len(stems)
+
+
 def test_resuming_into_another_cabinets_output_is_refused(twin_pack, pcfg, ccfg, tmp_path):
     out = tmp_path / "out.jsonl"
     out.write_text(json.dumps({"doc_id": "x", "cabinet_id": "elsewhere", "filename": "x.pdf"}) + "\n", encoding="utf-8")

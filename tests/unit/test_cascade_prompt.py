@@ -105,6 +105,16 @@ def test_parse_answer_rejects_anything_off_schema(cfg, content, message):
         parse_answer(content, cfg)
 
 
+def test_finish_reason_length_is_a_truncation_only_when_the_json_does_not_parse(cfg):
+    from cascade.prompt import VLMOutputError, parse_answer
+
+    # A grammar-constrained server closes the JSON, then pads to max_tokens.
+    padded = _answer(cfg, invoice_number=["INV-1"]) + "\n" * 50
+    assert parse_answer(padded, cfg, "length").fields == {"invoice_number": ["INV-1"]}
+    with pytest.raises(VLMOutputError, match="truncated at max_tokens"):
+        parse_answer(padded.strip()[:-5], cfg, "length")
+
+
 def test_confused_fields_carry_a_negative_definition(cfg):
     from cascade.prompt import build_messages
 

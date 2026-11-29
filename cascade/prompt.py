@@ -259,7 +259,7 @@ def parse_answer(content: str, cfg: Config, finish_reason: str | None = None) ->
     Args:
         content: The raw message content from the server.
         cfg: The loaded config, for the declared classes and fields.
-        finish_reason: The server's finish reason; "length" means the answer was cut.
+        finish_reason: The server's finish reason; with "length", an answer that is not JSON was cut.
 
     Returns:
         The answer, with blank and repeated values removed.
@@ -267,11 +267,12 @@ def parse_answer(content: str, cfg: Config, finish_reason: str | None = None) ->
     Raises:
         VLMOutputError: The answer was truncated, or is not JSON or not the declared shape.
     """
-    if finish_reason == "length":
-        raise VLMOutputError("answer was truncated at max_tokens (finish_reason length)")
     try:
         data = json.loads(content)
     except json.JSONDecodeError as exc:
+        # A grammar-constrained server can close the JSON and then pad to max_tokens, so "length" alone is no cut.
+        if finish_reason == "length":
+            raise VLMOutputError("answer was truncated at max_tokens (finish_reason length)") from exc
         raise VLMOutputError(f"answer is not JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise VLMOutputError("answer is not an object")
