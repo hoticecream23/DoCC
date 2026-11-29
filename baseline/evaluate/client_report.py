@@ -36,7 +36,8 @@ HOW_TO_READ = [
     "ignoring case and spacing. Abstaining counts as wrong.",
     "- Key exact: the type's key field equals the file-name key after trimming, case folding, "
     "collapsing spaces and mapping dashes to '-'.",
-    "- Key loose (ignoring separators): the same, with every space and punctuation mark removed.",
+    "- Key loose (ignoring separators): the same, with every space and punctuation mark removed, "
+    "Arabic-Indic digits read as 0-9, and Arabic diacritics, tatweel and alef, ya and ta marbuta forms folded.",
     "- Key contained: the file-name key appears in any extracted value as a whole run, not inside a longer "
     f"code. Keys under {MIN_CONTAINED_CHARS} letters and digits are too short to test.",
     "- The key field is read from the folder's (gold) type, even when the predicted class is wrong. "

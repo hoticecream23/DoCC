@@ -10,6 +10,7 @@ files that ``scripts/inventory_share.py`` writes.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -82,18 +83,26 @@ OPERATIONAL_PHRASE = re.compile(
 ERP_METHOD_MARK = "autofil"  # "Autofil(DB)", the client's spelling
 INDEXING_METHOD_KEY = "indexing method"
 DB_FIELD_KEY = "db_field"
+# Arabic spellings folded by norm: hamza and wasla alefs to bare alef, alef maqsura to ya, ta marbuta to ha,
+# Arabic-Indic and Extended Arabic-Indic digits to 0-9; harakat, superscript alef and tatweel dropped.
+ARABIC_FOLD = str.maketrans(
+    "أإآٱىة" + "".join(map(chr, [*range(0x0660, 0x066A), *range(0x06F0, 0x06FA)])),
+    "اااايه" + "0123456789" * 2,
+    "".join(map(chr, [*range(0x064B, 0x0660), 0x0670, 0x0640])),
+)
 
 
 def norm(text: str) -> str:
-    """Lower-case, punctuation to spaces, whitespace collapsed.
+    """NFKC, case folded, Arabic spelling folded, punctuation to spaces, whitespace collapsed.
 
     Args:
-        text: Any label, type name or field name.
+        text: Any label, type name, field name or key value.
 
     Returns:
-        The normalised form; "Delivery Note - Yellow" -> "delivery note yellow".
+        The normalised form; "Delivery Note - Yellow" -> "delivery note yellow", "رقم ٤٥" -> "رقم 45".
     """
-    return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split())
+    folded = unicodedata.normalize("NFKC", text).casefold().translate(ARABIC_FOLD)
+    return " ".join(re.sub(r"[\W_]+", " ", folded).split())
 
 
 def compact(text: str) -> str:

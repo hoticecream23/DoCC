@@ -7,15 +7,17 @@ from pathlib import Path
 import pytest
 
 from baseline.cli import main
-from baseline.clientpack import CabinetEntry, ClientPack, TaxonomyClass, load_pack
+from baseline.clientpack import CabinetEntry, ClientPack, FieldSpec, ManifestRow, TaxonomyClass, load_pack
 from baseline.clientpack_build import build_pack
 from baseline.evaluate.client_eval import (
     ABSTAINED,
     NO_RESULT,
     CabinetScore,
     _class_names,
+    _key_hits,
     _pct,
     _score_cases,
+    _stem,
     canon_key,
     contained,
     loose_key,
@@ -411,3 +413,47 @@ def test_an_exact_class_name_wins_over_another_class_alias():
         manifest=[],
     )
     assert _class_names(pack)["beta"] == "Beta"
+
+
+# --- regressions from the Arabic and Windows review ----------------------------
+
+
+def _key_pack(key_field: str) -> ClientPack:
+    spec = FieldSpec(name=key_field, dtype="text", role="key", origin="document")
+    return ClientPack(
+        cabinet=CabinetEntry(slug="acme", name="Acme", documents=1, types_with_samples=1),
+        classes=[TaxonomyClass(name="Inv", has_samples=True)],
+        fields={"Inv": [spec]},
+        manifest=[],
+    )
+
+
+def _hits(key_field: str, gold: str, fields: list[tuple[str, str]]) -> tuple[bool, bool, bool | None]:
+    row = ManifestRow(doc_id="d1", rel_path="Inv/x.pdf", label="Inv", key_gold=gold, size_kb=1)
+    record = {"metadata": [{"field": f, "value": v} for f, v in fields]}
+    return _key_hits(_key_pack(key_field), row, record)
+
+
+def test_an_arabic_field_name_is_not_the_arabic_key_field():
+    fields = [("رقم الفاتورة", "WRONG"), ("التاريخ", "INV-90210")]
+    assert _hits("رقم الفاتورة", "INV-90210", fields)[:2] == (False, False)
+
+
+def test_the_arabic_key_field_matches_across_spelling_variants():
+    # "invoice number" with ta marbuta and hamza alef, read back with ha and bare alef
+    gold = "أمر-١٢٣٤٥٦"
+    assert _hits("رقم الفاتورة", gold, [("رقم الفاتوره", "امر 123456")]) == (False, True, True)
+
+
+@pytest.mark.parametrize("digits", ["٤٥٠٢", "۴۵۰۲"])
+def test_loose_key_reads_arabic_indic_digits_as_ascii(digits: str):
+    assert loose_key(f"فاتورة {digits}") == loose_key("فاتورة-4502")
+
+
+def test_contained_reads_arabic_indic_digits_as_ascii():
+    assert contained("INV-٩٠٢١٠", "ref inv 90210 paid")
+
+
+@pytest.mark.parametrize("path", [r"C:\a\b\X-123.pdf", "/a/b/X-123.pdf", r"\\share\cab\X-123.pdf"])
+def test_stem_of_a_windows_or_posix_source_path(path: str):
+    assert (_stem({"source_path": path}), _stem({"filename": path})) == ("X-123", "X-123")

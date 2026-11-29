@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -35,7 +35,6 @@ NO_RESULT = "(no result)"  # predicted class of a document with no result line
 ABSTAINED = "(abstained)"  # predicted class of a document the pipeline did not class
 DASHES = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")  # unicode dashes, mapped to "-"
 FLOAT_ARTEFACT = re.compile(r"\d+\.0+")  # "4502424845.0": a number read as a float
-SEPARATORS = re.compile(r"[\W_]+")  # anything not a letter or a digit
 
 
 class ClassScore(BaseModel):
@@ -85,7 +84,8 @@ class CabinetScore(BaseModel):
 
 
 def _stem(record: dict[str, Any]) -> str:
-    return PurePosixPath(str(record.get("filename") or record.get("source_path") or "")).stem
+    # PureWindowsPath splits on both separators, so a Windows or POSIX source_path gives the bare stem.
+    return PureWindowsPath(str(record.get("filename") or record.get("source_path") or "")).stem
 
 
 def _label_key(label: str) -> str:
@@ -125,7 +125,9 @@ def canon_key(value: str) -> str:
 
 
 def loose_key(value: str) -> str:
-    """Key form for the loose match: canon_key with every space and punctuation mark removed.
+    """Key form for the loose match: norm with every space removed.
+
+    Case, spaces, punctuation, Arabic spelling variants and the script of the digits are ignored.
 
     Args:
         value: A key value.
@@ -133,7 +135,7 @@ def loose_key(value: str) -> str:
     Returns:
         Letters and digits only.
     """
-    return SEPARATORS.sub("", canon_key(value))
+    return norm(value).replace(" ", "")
 
 
 def _defloat(value: str) -> str:
@@ -152,11 +154,11 @@ def contained(gold: str, value: str) -> bool:
     Returns:
         True when the gold's tokens appear in order with no letter or digit on either side.
     """
-    tokens = [t for t in SEPARATORS.split(canon_key(gold)) if t]
+    tokens = norm(gold).split()
     if not tokens:
         return False
     pattern = r"(?<![^\W_])" + r"[\W_]*".join(map(re.escape, tokens)) + r"(?![^\W_])"
-    return re.search(pattern, canon_key(value)) is not None
+    return re.search(pattern, norm(value)) is not None
 
 
 def _values(field: dict[str, Any]) -> list[str]:
@@ -167,7 +169,7 @@ def _key_hits(pack: ClientPack, row: ManifestRow, record: dict[str, Any] | None)
     """(exact, loose, contained) for one document; contained is None when the gold is too short to test."""
     fields = (record or {}).get("metadata") or []
     key = norm(pack.key_field(row.label))
-    key_values = [v for f in fields if norm(str(f.get("field", ""))) == key for v in _values(f)]
+    key_values = [v for f in fields if key and norm(str(f.get("field", ""))) == key for v in _values(f)]
     gold, gold_loose = canon_key(row.key_gold), loose_key(row.key_gold)
     exact = bool(gold) and any(canon_key(v) == gold for v in key_values)
     loose = bool(gold_loose) and any(loose_key(v) == gold_loose for v in key_values)
