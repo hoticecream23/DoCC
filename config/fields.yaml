@@ -434,6 +434,9 @@ fields:
       # the number, up to 80 between it and the year; the number is taken whole,
       # so a long run of digits or letters is read once.
       value_regex: '(?<!\s)[ \t]*(?![ \t]):?\s*((?<![A-Za-z])[A-Za-z][^0-9\n]{0,200}[0-9]+(?![0-9])[^\n]{0,80}?(?:of[ \t]+|/)[0-9]{4})'
+      # A letter right after the label means a longer word ("case nonetheless",
+      # "case notes"), not the label; such a hit would hide the header's number.
+      reject_after: '^[a-z]'
       labels:
         - {text: "case no", specificity: 0.95}
     pattern:

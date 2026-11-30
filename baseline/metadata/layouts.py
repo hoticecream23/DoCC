@@ -200,14 +200,15 @@ def _header_hit(ctx: _Ctx, label: re.Match[str], line_start: int) -> Span | None
     single-spaced header splits into known labels, and its value row into as many
     space-separated tokens. The paired cell must fit the value pattern; no other cell is taken.
     """
-    # ponytail: rows are read whole, so a label more than WINDOW_MARGIN into its line, or a
-    # row longer than twice that, is running text and never paired; raise the bound for wider tables.
+    # ponytail: the header row is read whole, so a header longer than 2 * WINDOW_MARGIN is
+    # running text and never paired; raise the bound for wider tables. The line start is
+    # looked for that far back only; when it is not found, the length check refuses the row.
     if line_start and ctx.view[line_start - 1] != "\n":
-        return None
+        line_start = ctx.view.rfind("\n", max(0, label.start() - 2 * WINDOW_MARGIN), label.start()) + 1
     line_end = _line_end(ctx.view, label.end())
-    start, end = _next_line(ctx.view, line_end)
-    if max(line_end - line_start, end - start) > 2 * WINDOW_MARGIN:
+    if line_end - line_start > 2 * WINDOW_MARGIN:
         return None
+    start, end = _next_line(ctx.view, line_end)
     cells = _row(ctx.view, line_start, line_end)
     row = _row(ctx.view, start, end) or _cells(ctx.view, start, end, _GAP_SPLIT)
     if cells is None:

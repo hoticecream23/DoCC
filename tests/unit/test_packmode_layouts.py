@@ -92,6 +92,14 @@ def test_a_header_row_key_is_read_from_the_row_below(cfg):
     assert _read(cfg, "PV No", "PV No | Date | Amount\nPV-14380 | 01-02-2026 | 100.00")[0] == "PV-14380"
 
 
+def test_a_label_far_into_a_wide_header_is_paired_over_a_long_value_row(cfg):
+    """A label past 256 characters into its header, or a value row over 512, was never paired."""
+    cols = [f"Column {i}" for i in range(30)] + ["Delivery Note No"]
+    vals = [("Chilled water pipe supply and installation " * 14).strip()] + ["0"] * 29 + ["DN-2024-0091"]
+    text = "\t".join(cols) + "\n" + "\t".join(vals) + "\n"
+    assert _read(cfg, "Delivery Note No", text, role="key")[0] == "DN-2024-0091"
+
+
 def test_a_combined_label_gives_the_first_field_its_value(cfg):
     assert _read(cfg, "Invoice No", "Invoice No. & Date: INV-77 / 01-02-2026")[0] == "INV-77"
 

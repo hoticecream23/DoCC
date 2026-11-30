@@ -39,6 +39,13 @@ def test_a_long_case_type_is_read_whole_from_its_first_word(cfg):
     assert _fields(cfg, text)["case_number"] == case.upper()
 
 
+def test_case_no_inside_a_longer_word_does_not_hide_the_header_number(cfg):
+    """ "case nonetheless" gave the anchor value "netheless ... 12/03/2019" over the header's number."""
+    text = "IN THE HIGH COURT OF KARNATAKA AT BENGALURU\nWRIT PETITION NO. 26952 OF 2006\n"
+    text += "The present case nonetheless requires notice, given the order dated 12/03/2019.\n"
+    assert _fields(cfg, text)["case_number"] == "WRIT PETITION NO. 26952 OF 2006"
+
+
 def test_a_modern_high_court_header(cfg):
     got = _fields(cfg, KARNATAKA)
     assert got["petitioner"] == "Mr. P S Manjunath"
