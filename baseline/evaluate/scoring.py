@@ -66,17 +66,19 @@ JOIN_STEPS: tuple[Callable[[Record], str], ...] = (
     lambda r: f"{_doc(r)}\n{_path(r)}" if _doc(r) and _path(r) else "",
     lambda r: f"{_doc(r)}\n{_name(r)}" if _doc(r) and _name(r) else "",
     _doc,
+    _path,
     _name,
 )
 
 
 def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str], list[str]]:
-    """Pair gold rows with predictions one to one, on doc_id and path, doc_id and file name, doc_id, file name.
+    """Pair gold rows with predictions one to one, on doc_id and path, doc_id and file name, doc_id, path, file name.
 
     Each step pairs only what earlier steps left, gold rows taking predictions in input order. The
-    file name alone pairs a gold row with a prediction only when one of them has no doc_id. So
-    byte-identical twins keep their own predictions, and a renamed file pairs on its doc_id, never
-    with another document that now has its old name.
+    path or file name alone pairs a gold row with a prediction only when one of them has no doc_id.
+    So byte-identical twins keep their own predictions, a renamed file pairs on its doc_id, never
+    with another document that now has its old name, and path-only gold rows for PI/1.pdf and
+    DN/1.pdf each find their own prediction.
 
     Args:
         gold: Gold records.
@@ -95,7 +97,7 @@ def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str],
                 free.setdefault(key(p), []).append(p)
         for i, g in enumerate(gold):
             bucket = free.get(key(g), []) if hits[i] is None else []
-            j = next((j for j, p in enumerate(bucket) if key is not _name or not (_doc(g) and _doc(p))), None)
+            j = next((j for j, p in enumerate(bucket) if key not in (_path, _name) or not (_doc(g) and _doc(p))), None)
             if j is not None:
                 hits[i] = bucket.pop(j)
     used = {id(h) for h in hits if h is not None}

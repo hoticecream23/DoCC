@@ -182,6 +182,12 @@ def test_skipped_wrappers_are_reported(tmp_path: Path):
     assert "### Wrapper folders skipped\n\n- `Docs`" in _report(pack)
 
 
+def test_labels_matched_by_their_english_part_only_are_reported(tmp_path: Path):
+    rows = "Acme,LPO,L-1.pdf,.pdf,1,1,,document\nAcme,Invoice,INV-1.pdf,.pdf,2,1,,document\n"
+    pack = _build(tmp_path, rows, INVOICE + "Acme/t.xlsx,S,مرتجع LPO,No,Text,Key,\n")
+    assert "### Labels matched by their English part only (check these)\n\n- `LPO` -> `مرتجع LPO`\n" in _report(pack)
+
+
 # 10: unknown overrides and duplicate details --------------------------------------
 
 

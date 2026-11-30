@@ -100,6 +100,13 @@ def test_join_never_pairs_two_doc_ids_on_a_file_name_and_keeps_twins_on_their_ow
     assert len({id(p) for _, p in pairs}) == len(gold) and not missing and not extra
 
 
+def test_join_pairs_path_only_gold_on_the_path_before_the_file_name():
+    gold = [{"path": f"C:/share/{f}/1.pdf", "label": f} for f in ("PI", "DN")]
+    pred = [{"doc_id": f, "filename": "1.pdf", "source_path": rf"C:\share\{f}\1.pdf", "tag": f} for f in ("DN", "PI")]
+    pairs, missing, extra = join(gold, pred)
+    assert [(g["label"], p["tag"]) for g, p in pairs] == [("PI", "PI"), ("DN", "DN")] and not missing and not extra
+
+
 def test_join_reports_unmatched_gold():
     gold = [{"doc_id": "abc", "label": "x"}, {"doc_id": "nope", "label": "y"}]
     pred = [{"doc_id": "abc"}]

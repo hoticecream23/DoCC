@@ -12,7 +12,7 @@ import yaml
 from baseline.cli import main
 from baseline.clientpack import ClientPackError, load_pack, materialize
 from baseline.clientpack_build import build_pack
-from baseline.clientpack_rules import field_origin, fold, key_gold, match_label, parse_dtype, parse_role
+from baseline.clientpack_rules import LabelMatch, field_origin, fold, key_gold, match_label, parse_dtype, parse_role
 
 INVENTORY = """cabinet,folder,name,ext,size_kb,pages,in_zip,kind
 Acme,Acme/Payment Voucher,PV-14380.pdf,.pdf,120,1,,document
@@ -117,6 +117,18 @@ def test_an_english_label_finds_the_one_bilingual_type_with_its_latin_form():
     )
     assert match_label("VAT", ["رقم VAT", "مبلغ VAT"]).target == ""  # two types share "vat": no target
     assert match_label("فواتير LPO", ["LPO", "فاتورة"]).target == ""  # no fallback for a label with Arabic
+
+
+def test_the_english_half_of_a_bilingual_label_or_type_matches_and_is_marked():
+    cases = [
+        ("Delivery Note - إشعار تسليم", ["Delivery Note", "Credit Note"], "Delivery Note"),
+        ("Credit Note", ["Credit Note (Yellow) / إشعار دائن", "Debit Note"], "Credit Note (Yellow) / إشعار دائن"),
+        ("LGRN", ["LGRN (Local GRN) / استلام محلي", "Payment Voucher"], "LGRN (Local GRN) / استلام محلي"),
+    ]
+    for label, types, want in cases:
+        assert match_label(label, types) == LabelMatch(want, english=True)
+    assert match_label("Payment Voucher", TYPES) == LabelMatch("Payment Voucher")  # folded match: not marked
+    assert match_label("رقم (VAT)", ["مبلغ (VAT)"]).target == ""  # English half of one side only, never both
 
 
 def test_names_fold_to_distinct_non_empty_keys():

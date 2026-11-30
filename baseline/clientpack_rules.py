@@ -32,6 +32,10 @@ DATE_WORD = re.compile(r"^\s*date\b", re.IGNORECASE)  # "Date(...)" is a date; "
 # so "Payment Voucher" does not become "Payment Voucher Transfer".
 MIN_LABEL_COVERAGE = 0.75
 TYPE_QUALIFIER = re.compile(r"\([^)]*\)|\s[-–—]+.*$")  # "(Local GRN)" and " - Yellow" qualify a type
+# A bilingual name splits on these into ASCII and Arabic segments: "Purchase Invoice / فاتورة شراء".
+NAME_SEPARATOR = re.compile(r"[/|\\()\-–—]")
+ARABIC_SCRIPT = re.compile("[؀-ۿﭐ-﷿ﹰ-﻿]")
+ASCII_ALNUM = re.compile(r"[0-9A-Za-z]")
 # Folders that only wrap the type folders: "Acme/Samples/Purchase Invoice/...".
 WRAPPER_NAMES = frozenset({"samples", "sample", "documents", "docs", "exporteddocuments"})
 
@@ -125,6 +129,21 @@ def latin(text: str) -> str:
     return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split())
 
 
+def _english(text: str) -> str:
+    """``latin`` for an ASCII or bilingual name, else ``fold``: the key of a label lookup's second pass.
+
+    A name is bilingual when NAME_SEPARATOR splits it into segments that are each ASCII or Arabic
+    with no ASCII letter or digit, with both kinds present: "Credit Note (Yellow) / إشعار دائن"
+    gives "credit note yellow". Any other name folds whole, so "فواتير LPO" does not become "lpo".
+    """
+    kinds = {
+        "ascii" if s.isascii() else "arabic" if ARABIC_SCRIPT.search(s) and not ASCII_ALNUM.search(s) else "other"
+        for s in NAME_SEPARATOR.split(text)
+        if s.strip()
+    }
+    return latin(text) if "ascii" in kinds and kinds <= {"ascii", "arabic"} else fold(text)
+
+
 def compact(text: str) -> str:
     """Letters and digits only, lower-cased, for value comparison.
 
@@ -144,6 +163,7 @@ class LabelMatch:
     target: str
     candidates: tuple[str, ...] = ()
     loose: str = ""  # the one type a prefix or word step found but the label does not cover well enough
+    english: bool = False  # the target came from the second, English-only pass; worth a check
 
     @property
     def ambiguous(self) -> bool:
@@ -151,16 +171,36 @@ class LabelMatch:
         return bool(self.candidates)
 
 
-def _covers(label_words: set[str], type_name: str) -> bool:
+def _covers(label_words: set[str], type_name: str, key: Callable[[str], str]) -> bool:
     """True when a label is close enough to a type it only partly matched.
 
     The label covers at least MIN_LABEL_COVERAGE of the type's words, or all
     words outside the type's qualifier ("(Local GRN)", " - Yellow").
     """
-    words = fold(type_name).split()
+    words = key(type_name).split()
     covered = sum(w in label_words for w in words)
-    core = set(fold(TYPE_QUALIFIER.sub(" ", type_name)).split())
+    core = set(key(TYPE_QUALIFIER.sub(" ", type_name)).split())
     return covered >= MIN_LABEL_COVERAGE * len(words) or (bool(core) and core <= label_words)
+
+
+def _steps(n: str, types: Iterable[str], key: Callable[[str], str]) -> LabelMatch:
+    """The three steps of ``match_label`` for the keyed label ``n`` on the type names as ``key`` gives them."""
+    if not n:
+        return LabelMatch("")
+    words = set(n.split())
+    keyed = {t: key(t) for t in types}
+    steps = (
+        lambda t: t == n,
+        lambda t: t.startswith(n + " "),
+        lambda t: words <= set(t.split()),
+    )
+    for exact, step in zip((True, False, False), steps, strict=True):
+        hits = sorted(t for t, kt in keyed.items() if step(kt))
+        if len(hits) > 1:
+            return LabelMatch("", tuple(hits))
+        if hits:
+            return LabelMatch(hits[0]) if exact or _covers(words, hits[0], key) else LabelMatch("", loose=hits[0])
+    return LabelMatch("")
 
 
 def match_label(label: str, types: Iterable[str]) -> LabelMatch:
@@ -172,9 +212,13 @@ def match_label(label: str, types: Iterable[str]) -> LabelMatch:
     that hits several types stops the search with no target. A single prefix
     or word hit counts only when ``_covers`` holds; else it comes back as
     ``loose`` with no target. When no step gives a target or several types,
+    two English-only fallbacks follow, and their target is marked ``english``:
     a label with no letter or digit outside ASCII takes the one type whose
-    ``latin`` form equals it: "Year" finds "Year السنة". Two such types give
-    no target, so "VAT" finds neither "رقم VAT" nor "مبلغ VAT".
+    ``latin`` form equals it ("Year" finds "Year السنة"; "VAT" finds neither
+    "رقم VAT" nor "مبلغ VAT"), else the three steps run again with the
+    ``_english`` form of the label, then of the types: "Delivery Note - إشعار
+    تسليم" finds "Delivery Note", "Credit Note" finds "Credit Note (Yellow) /
+    إشعار دائن". Never of both, so "رقم (VAT)" does not find "مبلغ (VAT)".
 
     Args:
         label: The folder name or file stem.
@@ -186,25 +230,17 @@ def match_label(label: str, types: Iterable[str]) -> LabelMatch:
     n = fold(label)
     if not n:
         return LabelMatch("")
-    words = set(n.split())
-    folded = {t: fold(t) for t in types}
-    steps = (
-        lambda t: t == n,
-        lambda t: t.startswith(n + " "),
-        lambda t: words <= set(t.split()),
-    )
-    found = LabelMatch("")
-    for exact, step in zip((True, False, False), steps, strict=True):
-        hits = sorted(t for t, ft in folded.items() if step(ft))
-        if len(hits) > 1:
-            return LabelMatch("", tuple(hits))
-        if hits:
-            if exact or _covers(words, hits[0]):
-                return LabelMatch(hits[0])
-            found = LabelMatch("", loose=hits[0])
-            break
-    same = [t for t in folded if latin(t) == n] if latin(label) == n else []
-    return LabelMatch(same[0]) if len(same) == 1 else found
+    names = list(types)
+    found = _steps(n, names, fold)
+    if found.target or found.ambiguous:
+        return found
+    same = [t for t in names if latin(t) == n] if latin(label) == n else []
+    if len(same) == 1:
+        return LabelMatch(same[0], english=True)
+    for second in (_steps(_english(label), names, fold), _steps(n, names, _english)):
+        if second.target:
+            return LabelMatch(second.target, english=True)
+    return found
 
 
 def clean_stem(name: str) -> str:

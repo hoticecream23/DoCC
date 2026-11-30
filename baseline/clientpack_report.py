@@ -10,6 +10,7 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 from .clientpack import EXCLUDED_FILE, FIELD_OVERRIDES_FILE, LABEL_MAP_FILE, PACK_FILE
+from .clientpack_rules import match_label
 
 if TYPE_CHECKING:
     from .clientpack_build import _Cabinet
@@ -30,6 +31,14 @@ def _label_sections(cab: _Cabinet) -> list[tuple[str, list[str]]]:
             [
                 f"- `{lb}`: candidate `{c}` {LOOSE_NOTE}" if c else f"- `{lb}`: no schema type matched"
                 for lb, c in cab.unmapped
+            ],
+        ),
+        (
+            "Labels matched by their English part only (check these)",
+            [
+                f"- `{lb}` -> `{t}`"
+                for lb, t in cab.mapping.items()
+                if t and lb not in cab.overrides and match_label(lb, cab.types).english
             ],
         ),
         ("Overrides outside the schema", [f"- `{lb}` -> `{t}`" for lb, t in cab.foreign]),
