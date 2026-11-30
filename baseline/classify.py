@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import pickle
+import pickle  # nosec B403 - only hash-checked model files are unpickled
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -121,7 +121,7 @@ def load_verified(path: str | Path) -> Any:
     # unpickle the checked bytes, not a second read of the file;
     # a compressed joblib file has no pickle marker; joblib.load reads plain pickles too
     if data.startswith(pickle.PROTO) and b"NumpyArrayWrapper" not in data:
-        return pickle.loads(data)
+        return pickle.loads(data)  # nosec B301 - bytes match the sha256 manifest above
     return joblib.load(io.BytesIO(data))
 
 

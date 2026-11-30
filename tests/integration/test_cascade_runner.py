@@ -346,8 +346,8 @@ def test_the_model_manifest_resolves_from_the_config_root_not_the_working_direct
 def test_each_file_is_hashed_once_per_document(corpus, cfg, ccfg, tmp_path, monkeypatch):
     from collections import Counter
 
+    import baseline.pipeline as baseline_pipeline
     from baseline import packmode, schema
-    from baseline import pipeline as baseline_pipeline
     from cascade.runner import run_batch
 
     hashed = Counter()

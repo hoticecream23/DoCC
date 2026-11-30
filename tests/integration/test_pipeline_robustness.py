@@ -6,8 +6,8 @@ from pathlib import Path
 import fitz
 import pytest
 
+import baseline.extract as extract_mod
 from baseline import db, packmode, pipeline
-from baseline import extract as extract_mod
 from baseline.schema import compute_doc_id
 
 
