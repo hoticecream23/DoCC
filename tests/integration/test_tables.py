@@ -22,6 +22,12 @@ def tcfg(cfg):
     return cfg.tables
 
 
+@pytest.fixture(scope="module")
+def span_cfg(tcfg):
+    """The tables config with the experimental spanning rows turned on."""
+    return {**tcfg, "text_grid": {**tcfg["text_grid"], "spanning_rows": True}}
+
+
 def _tables_for(path, cfg):
     """Run the pipeline on one file, then the table pass over its output."""
     record, sidecar = process_document(path, cfg)
@@ -213,12 +219,24 @@ def test_a_long_table_band_is_searched_in_well_under_a_second_per_hundred_lines(
     assert [(t.n_rows, t.n_cols) for t in tables] == [(n, 4)]
 
 
-def test_one_wide_row_rides_along_instead_of_splitting_the_table(tcfg):
-    """A row that crosses the separators once split this table in two and was dropped."""
+def _wide_row_body():
     rows = _item_rows(10)
     rows[4] = "Item0004      Combined-description-spanning-columns-two-and-three"
-    body = "\n".join(rows)
-    tables, _ = detect_text_grid(0, body, 50, tcfg)
+    return "\n".join(rows)
+
+
+def test_spanning_rows_are_off_by_default_and_the_wide_row_splits_the_table(tcfg):
+    """Spanning rows are experimental. Off, the output is the search before they existed."""
+    assert tcfg["text_grid"]["spanning_rows"] is False
+    tables, _ = detect_text_grid(0, _wide_row_body(), 50, tcfg)
+    assert [(t.n_rows, t.n_cols) for t in tables] == [(4, 4), (5, 4)]
+    assert all("Combined" not in c.text for t in tables for c in t.cells)
+
+
+def test_one_wide_row_rides_along_instead_of_splitting_the_table(span_cfg):
+    """A row that crosses the separators once split this table in two and was dropped."""
+    body = _wide_row_body()
+    tables, _ = detect_text_grid(0, body, 50, span_cfg)
     assert [(t.n_rows, t.n_cols) for t in tables] == [(10, 4)]
     wide = sorted((c.col, c.text) for c in tables[0].cells if c.row == 4)
     assert wide == [(0, "Item0004"), (1, "Combined-description-spanning-columns-two-and-three")]
@@ -233,7 +251,7 @@ _ITEMS = [
 ]
 
 
-def test_a_spanning_row_never_pulls_in_prose_letterhead_or_a_second_table(tcfg):
+def test_a_spanning_row_never_pulls_in_prose_letterhead_or_a_second_table(span_cfg):
     """A sentence or letterhead line once rode along as the spanning row, joining lines that are no table."""
     above = ["Tax Invoice           No. 4471", "This invoice is issued under the terms of the master supply agreement."]
     below = ["Bill To:              Ship To: ACME Trading LLC", "Page 1 of 2", "INVOICE"]
@@ -248,12 +266,12 @@ def test_a_spanning_row_never_pulls_in_prose_letterhead_or_a_second_table(tcfg):
         (_ITEMS + below, [(4, 3)]),
         (_ITEMS + [between] + vat, [(4, 3), (3, 3)]),
     ]:
-        tables, _ = detect_text_grid(0, "\n".join(lines), 0, tcfg)
+        tables, _ = detect_text_grid(0, "\n".join(lines), 0, span_cfg)
         assert [(t.n_rows, t.n_cols) for t in tables] == want
         assert tables[0].header == ["Item", "Qty", "Amount"]
 
 
-def test_values_pushed_out_of_their_columns_are_not_joined_into_one_cell(tcfg):
+def test_values_pushed_out_of_their_columns_are_not_joined_into_one_cell(span_cfg):
     """An overflowing description once put Qty, Price and Amount into one Amount cell."""
     body = "\n".join(
         [
@@ -265,32 +283,32 @@ def test_values_pushed_out_of_their_columns_are_not_joined_into_one_cell(tcfg):
             "Bolt                   9      1.00      9.00",
         ]
     )
-    tables, _ = detect_text_grid(0, body, 0, tcfg)
+    tables, _ = detect_text_grid(0, body, 0, span_cfg)
     assert [(t.n_rows, t.n_cols) for t in tables] == [(3, 4), (2, 4)]
     assert all("15.00" not in c.text for t in tables for c in t.cells)
 
 
-def test_a_header_and_one_row_that_merges_its_columns_is_still_a_table(tcfg):
+def test_a_header_and_one_row_that_merges_its_columns_is_still_a_table(span_cfg):
     """The merging last line was taken as a spanning row and never judged, so this gave nothing."""
     body = "Inv  No      Date          Amount\nINV-2231     2026-01-03    1,200.00"
-    tables, _ = detect_text_grid(0, body, 0, tcfg)
+    tables, _ = detect_text_grid(0, body, 0, span_cfg)
     assert [_grid(t) for t in tables] == [[["Inv  No", "Date", "Amount"], ["INV-2231", "2026-01-03", "1,200.00"]]]
 
 
-def test_a_tab_or_no_break_space_in_a_spanning_row_gives_no_empty_cell(tcfg):
+def test_a_tab_or_no_break_space_in_a_spanning_row_gives_no_empty_cell(span_cfg):
     """A piece that was only a tab became an empty cell whose end came before its start."""
     for tail in ["   \t", "   \xa0", "   \t   more"]:
         rows = _item_rows(6)
-        rows[3] = "Item0003      Combined-description-spanning" + tail
+        rows[3] = "Item0003      Combined-description-spanning-past-the-edge" + tail
         body = "\n".join(rows)
-        tables, _ = detect_text_grid(0, body, 7, tcfg)
+        tables, _ = detect_text_grid(0, body, 7, span_cfg)
         cells = [c for t in tables for c in t.cells]
         assert cells
         assert all(c.char_start < c.char_end and c.text == c.text.strip() for c in cells)
         assert all(body[c.char_start - 7 : c.char_end - 7] == c.text for c in cells)
         if "more" not in tail:
             wide = sorted((c.col, c.text) for c in cells if c.row == 3)
-            assert wide == [(0, "Item0003"), (1, "Combined-description-spanning")]
+            assert wide == [(0, "Item0003"), (1, "Combined-description-spanning-past-the-edge")]
 
 
 def test_a_staircase_band_with_nothing_to_find_is_searched_quickly(tcfg):
@@ -302,6 +320,74 @@ def test_a_staircase_band_with_nothing_to_find_is_searched_quickly(tcfg):
         t0 = time.perf_counter()
         detect_text_grid(0, "\n".join(lines), 0, tcfg)
         assert time.perf_counter() - t0 < 5.0
+
+
+def test_a_wide_amount_one_space_from_its_price_is_not_carried_as_a_spanning_row(span_cfg):
+    """The last piece ran on inside the table, so Unit Price got two numbers and Amount none."""
+    rows = [
+        ("No", "Description", "Qty", "Unit Price", "Amount"),
+        ("1", "Steel pipe 2in schedule 40", "120", "45.50", "5,460.00"),
+        ("2", "Cement OPC 50kg bag", "300", "18.25", "5,475.00"),
+        ("3", "Scaffolding rental 30 days", "950", "1,250.00", "1,187,500.00"),
+        ("4", "Labour charges site work", "40", "95.00", "3,800.00"),
+        ("5", "Transport Dubai to Abu Dhabi", "2", "750.00", "1,500.00"),
+    ]
+    body = "\n".join(f"{a:<4}{b:<30}{c:>6}{d:>12}{e:>13}" for a, b, c, d, e in rows)
+    tables, _ = detect_text_grid(0, body, 0, span_cfg)
+    assert [(t.n_rows, t.n_cols) for t in tables] == [(3, 5), (2, 5)]
+    assert all("1,187,500.00" not in c.text for t in tables for c in t.cells)
+
+
+def test_a_spanning_run_never_strands_a_row_the_plain_search_keeps(span_cfg):
+    """A five row run through the wrapped line won and left the last row alone, below min_rows."""
+    body = "\n".join(
+        [
+            "2   Fuel surcharge                      41      822.40   33,718.37",
+            "3   Fuel surcharge                     480      289.75  139,078.03",
+            "4   Electrical cable 4mm copper with extended specification and delivery to site",
+            "                                       184      492.62    90,642.44",
+            "5   Consulting services November        18      537.31     9,671.55",
+            "6   Printer toner HP 85A                 9       566.24    5,096.12",
+        ]
+    )
+    tables, _ = detect_text_grid(0, body, 0, span_cfg)
+    assert [(t.n_rows, t.n_cols) for t in tables] == [(2, 5), (3, 5)]
+    assert any(c.text == "5,096.12" for t in tables for c in t.cells)
+
+
+def _statement_after_prose(prose, rows):
+    words = "pos purchase transfer atm withdrawal salary fee interest cheque".split()
+    lines = ["  " + " ".join(words[(k + m) % len(words)] for m in range(7)) + ".  see terms" for k in range(prose)]
+    lines.append(f"{'Date':<12}{'Description':<40}{'Debit':>12}{'Credit':>12}{'Balance':>14}")
+    for k in range(rows):
+        desc = f"CARD PURCHASE {k}"
+        lines.append(f"{k % 28 + 1:02d}/11/2026  {desc:<40}{k + 1:>12,.2f}{'':>12}{9000 - k:>14,.2f}")
+    return "\n".join(lines)
+
+
+def test_a_statement_after_long_indented_prose_in_one_band_is_found(tcfg):
+    """Judging every one column prose run spent the search budget, and the statement was lost."""
+    import time
+
+    t0 = time.perf_counter()
+    tables, _ = detect_text_grid(0, _statement_after_prose(250, 30), 0, tcfg)
+    assert time.perf_counter() - t0 < 5.0
+    assert [(t.n_rows, t.n_cols) for t in tables] == [(31, 5)]
+
+
+def test_a_band_that_spends_the_search_budget_is_abstained_with_its_reason(tcfg, monkeypatch, caplog):
+    """A search cut short once returned the best table so far, which could be the wrong one."""
+    import logging
+
+    from baseline.tables import text_grid
+
+    monkeypatch.setattr(text_grid, "_SEARCH_BUDGET", 500)
+    with caplog.at_level(logging.WARNING):
+        tables, why = detect_text_grid(3, _statement_after_prose(40, 30), 0, tcfg)
+    assert tables == []
+    assert why == ["page 3 lines 0-70: search budget spent, band abstained"]
+    assert [r.getMessage() for r in caplog.records] == ["text grid search budget spent, band abstained"]
+    assert caplog.records[0].where == "page 3 lines 0-70"
 
 
 # ------------------------------------------------------------- abstention

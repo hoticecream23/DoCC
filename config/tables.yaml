@@ -62,13 +62,17 @@ text_grid:
   # The search is quadratic in band length, so bands longer than this are
   # judged as they stand. A wall of text that long is not a table anyway.
   max_band_lines: 400
-  # One line that crosses the separators the rest of a table keeps, a note or
-  # a long description in its last cell, rides along as a spanning row rather
+  # Experimental, off by default. When true, one line that crosses the
+  # separators the rest of a table keeps, a note or a long description that
+  # runs on past the table's right edge, rides along as a spanning row rather
   # than splitting the table in two. Taken only when the line keeps to the
-  # columns up to its last piece, and the lines above it and below it are
-  # each a table on their own filling the same columns. false searches plain
-  # runs only.
-  spanning_rows: true
+  # columns up to its last piece, the lines above it and below it are each a
+  # table on their own filling the same columns, and the run holds the best
+  # table found without it. Off because each review so far has found pages
+  # where it gives a wrong cell or drops a row the plain search keeps, and a
+  # wrong table is worse than a split one. false gives exactly the output of
+  # the search before spanning rows existed.
+  spanning_rows: false
 
 header:
   # The first row is a header when it is fully populated and its cells carry

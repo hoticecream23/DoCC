@@ -6,25 +6,29 @@ The only signal available for .txt and .docx, which carry no geometry at all.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left
 from dataclasses import dataclass
 from itertools import accumulate
 from typing import Any
 
+from ..logging_setup import get_logger
 from ..schema import Table, TableCell, TableMethod
 from .assemble import _assemble
+
+log = get_logger(__name__)
 
 # A row straddles a separator when it has at least this many cells.
 MULTI_CELL_ROW = 2
 # Float slack on the rows-straddling bound, so rounding never prunes a run
 # that min_multi_cell_rows would accept.
 _SLACK = 1e-9
-# ponytail: a band's search stops after this many steps and keeps the best
-# table found so far. That is about a second on lines of ordinary width and
-# 1.5 s on lines 3,000 columns wide; a 400 line table uses about 160,000, so
-# only adversarial bands get near it. If a real page does, make the search
-# share work across start lines instead of raising this.
-_SEARCH_BUDGET = 2_000_000
+# ponytail: a band's search stops after this many units of work and the band
+# is abstained, with its reason, rather than given a table that a full search
+# might not pick. That is about a second at worst; a 400 line table of 100
+# columns uses under 200,000, so only adversarial bands get near it. If a
+# real page does, make the search share work across start lines instead of
+# raising this.
+_SEARCH_BUDGET = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -51,7 +55,7 @@ class _GridParams:
             min_cells=int(tcfg.get("min_cells", 6)),
             min_multi=float(tcg.get("min_multi_cell_rows", 0.75)),
             max_band_lines=int(tcg.get("max_band_lines", 400)),
-            spanning=bool(tcg.get("spanning_rows", True)),
+            spanning=bool(tcg.get("spanning_rows", False)),
             tcfg=tcfg,
         )
 
@@ -82,12 +86,13 @@ def _mask_runs(mask: int, width: int, min_width: int) -> list[tuple[int, int]]:
     return [m.span() for m in re.finditer(f"0{{{max(min_width, 1)},}}", bits)]
 
 
-def _column_count(mask: int, width: int, min_width: int) -> tuple[bool, int]:
-    """Whether the mask has a separator, and how many column bounds it has.
+def _column_count(mask: int, width: int, min_width: int) -> tuple[bool, int, int]:
+    """Whether the mask has a separator, how many column bounds it has, and where they start.
 
-    The same answer as listing them with _mask_runs and _column_bounds, from
-    a few whole-int operations, so a run can be judged on every line it grows
-    by without listing its columns.
+    Bit k of the third value is set when a column starts at k. The same
+    answer as listing them with _mask_runs and _column_bounds, from a few
+    whole-int operations, so a run can be judged on every line it grows by
+    without listing its columns.
     """
     full = (1 << width) - 1
     sep = full & ~mask
@@ -97,7 +102,8 @@ def _column_count(mask: int, width: int, min_width: int) -> tuple[bool, int]:
     for _ in range(max(min_width, 1) - 1):
         sep |= sep << 1  # back out to the whole blank run
     cols = full & ~sep
-    return found, (cols & ~(cols << 1)).bit_count()
+    starts = cols & ~(cols << 1)
+    return found, starts.bit_count(), starts
 
 
 def _blank_runs(lines: list[str], width: int, min_width: int) -> list[tuple[int, int]]:
@@ -163,44 +169,47 @@ def _best_sub_run(
     content, so its column count updates in one step rather than being judged
     again from scratch. Columns are listed and lines cut into cells only for
     a run that could still beat the best so far, and only the lines added
-    since the last cut, which keeps a long band roughly quadratic rather than
-    cubic. A run stops growing once no longer run from its start can have
-    enough rows straddling a separator, which only a line with two pieces of
-    its own can do.
+    since the last cut. A line's cells hang on the column starts alone, so
+    the cut lines are kept until a start below the run's old width moves,
+    which keeps a long band roughly quadratic rather than cubic. A run stops
+    growing once no longer run from its start can have enough rows straddling
+    a separator, which only a line with two pieces of its own can do.
 
     Plain runs are searched first, exactly as without spanning rows. Runs that
-    carry a spanning row are searched after, and win only with a strictly
-    better table.
+    carry a spanning row are searched after, win only with a strictly better
+    table, and must hold the best plain run, so they never strand its rows.
 
-    Each step spends one unit of budget[0], each listed column or judged row
-    one more. Once it is spent the best found so far is returned.
+    Each step spends one unit of budget[0], and each judgement one more per
+    column and per piece it cuts. Once it is spent the search stops and the
+    caller abstains.
     """
     pieces = [text.pieces[k] for k in band]
     # gain[t] - gain[i] bounds how far rows i..t-1 can clear min_multi, and
     # reach[t] is the best gain at or after t.
     gain = list(accumulate((float(len(p) >= MULTI_CELL_ROW) - params.min_multi for p in pieces), initial=0.0))
     reach = list(accumulate(reversed(gain), max))[::-1]
+    cut = list(accumulate(map(len, pieces), initial=0))  # cut[t] - cut[k]: pieces in rows k..t-1
     best_key = (0, 0)
     best: tuple[int, int, int | None] | None = None
     merging: set[int] = set()  # starts whose plain run met a line merging its columns
     for allow in (False, True) if params.spanning else (False,):
+        plain = best[:2] if best else (-1, 0)  # the best plain run, (start, end)
         for i in range(len(band)):
-            if allow and i not in merging:
-                continue  # its run with a spanning row is the plain run
-            mask = width = n_cols = 0
-            has_seps = False
+            if allow and (i not in merging or i > plain[0]):
+                continue  # its run with a spanning row is the plain run, or misses the best one
+            mask, width, n_cols, starts, has_seps, filled, cells, multi = 0, 0, 0, 0, False, set[int](), 0, 0
             spanning: int | None = None
             bounds: list[tuple[int, int]] = []  # listed when first needed
             got: list[list[tuple[int, int, int]]] = []  # each row's slots, cut at bounds
-            for j in range(i, len(band)):
+            for rows, j in enumerate(range(i, len(band)), start=1):
                 budget[0] -= 1
                 if budget[0] < 0:
-                    return best
+                    return None
                 if reach[j + 1] < gain[i] - _SLACK:
                     break
                 new_mask, new_width = mask | text.masks[band[j]], max(width, len(text.lines[band[j]]))
                 if (new_mask, new_width) != (mask, width):
-                    new_has_seps, new_cols = _column_count(new_mask, new_width, params.min_sep)
+                    new_has_seps, new_cols, new_starts = _column_count(new_mask, new_width, params.min_sep)
                     if not allow and j - i >= params.min_rows and new_cols < n_cols:
                         merging.add(i)
                     if allow and spanning is None and j - i >= params.min_rows and new_cols < n_cols:
@@ -212,33 +221,49 @@ def _best_sub_run(
                             # splits the table nor coarsens every other row.
                             spanning = j
                             continue
-                    mask, width, has_seps, n_cols, bounds, got = new_mask, new_width, new_has_seps, new_cols, [], []
-                rows = j + 1 - i
+                    if (new_starts ^ starts) & ((1 << width) - 1) or spanning is not None:
+                        # A plain row's cells hang on the column starts below
+                        # its end alone, so it is cut again only when one moves.
+                        got, filled, cells, multi = [], set(), 0, 0
+                    mask, width, has_seps, n_cols, starts = new_mask, new_width, new_has_seps, new_cols, new_starts
+                    bounds = []
                 if allow and (spanning is None or j - spanning < params.min_rows):
                     # Still the plain run, judged already, or too few table
                     # lines below the spanning row to call it inside a table.
                     continue
-                if rows < params.min_rows or not has_seps or (n_cols, rows) <= best_key:
+                if rows < params.min_rows or not has_seps or n_cols < params.min_cols or (n_cols, rows) <= best_key:
                     continue
-                if not bounds:
-                    bounds = _column_bounds(_mask_runs(mask, width, params.min_sep), width)
-                    budget[0] -= len(bounds)
-                got += [_row_slots(pieces[k], bounds, k == spanning) for k in range(i + len(got), j + 1)]
+                bounds = bounds or _column_bounds(_mask_runs(mask, width, params.min_sep), width)
+                budget[0] -= len(bounds) + cut[j + 1] - cut[i + len(got)]
+                new_rows = [_row_slots(pieces[k], bounds, k == spanning) for k in range(i + len(got), j + 1)]
+                got += new_rows
+                # The run's filled columns, cells and multi cell rows, kept up
+                # as it grows: _table_columns on every row each time is cubic.
+                filled, cells, multi = (
+                    filled.union(*({c for c, _, _ in slots} for slots in new_rows)),
+                    cells + sum(map(len, new_rows)),
+                    multi + sum(len(slots) >= MULTI_CELL_ROW for slots in new_rows),
+                )
                 if spanning is not None and not got[spanning - i]:
                     break  # a later line moved the columns out from under it
-                budget[0] -= rows
-                cols = _table_columns(got, params)
-                if cols is None or (len(cols), rows) <= best_key:
+                if (
+                    len(filled) < params.min_cols
+                    or cells < params.min_cells
+                    or multi / rows < params.min_multi
+                    or (len(filled), rows) <= best_key
+                ):
                     continue
-                if spanning is not None:
+                if spanning is not None and (
+                    j + 1 < plain[1]
+                    or (above := _table_columns(got[: spanning - i], params)) is None
+                    or above != _table_columns(got[spanning - i + 1 :], params)
+                ):
                     # A spanning row only joins two tables that fill the same
                     # columns. It never pulls in lines, a letterhead, a
                     # sentence or a different table, that are not that table
                     # without it.
-                    above = _table_columns(got[: spanning - i], params)
-                    if above is None or above != _table_columns(got[spanning - i + 1 :], params):
-                        continue
-                best_key, best = (len(cols), rows), (i, j + 1, None if spanning is None else band[spanning])
+                    continue
+                best_key, best = (len(filled), rows), (i, j + 1, None if spanning is None else band[spanning])
     return best
 
 
@@ -285,6 +310,11 @@ def _search_band(
         budget = [_SEARCH_BUDGET]
 
     best = _best_sub_run(text, band, params, budget)
+    if budget[0] < 0:
+        # A search cut short may hold a run a full search would not pick.
+        where = f"page {text.page} lines {band[0]}-{band[-1]}"
+        log.warning("text grid search budget spent, band abstained", extra={"where": where})
+        return [], [f"{where}: search budget spent, band abstained"]
     # Nothing anywhere inside the band. Report why the band as a whole failed,
     # rather than one reason per rejected sub run, which would be noise.
     if best is None:
@@ -341,19 +371,25 @@ def _row_slots(
     A line that keeps to the separators has each piece inside one column, and
     pieces in one column are joined, which is the line cut at the bounds and
     stripped. A spanning line crosses the separators. It is taken only when
-    it keeps to the columns up to its last piece, which runs on to the right:
-    two pieces or more, each starting inside a column of its own, each but
-    the last ending inside it. Anything else, a sentence or values pushed out
-    of their columns, gives no cells, so it is never carried.
+    it keeps to the columns up to its last piece, which runs on past the
+    table's right edge: two pieces or more, each starting inside a column of
+    its own, each but the last ending inside it. Anything else, a sentence,
+    values pushed out of their columns, or two values one space apart, gives
+    no cells, so it is never carried.
     """
     slots: list[tuple[int, int, int]] = []
     for n, (s, e) in enumerate(pieces):
-        c = bisect_right(bounds, s, key=lambda b: b[0]) - 1
+        c = bisect_left(bounds, (s + 1, 0)) - 1  # the last column starting at or before s
         if not spanning and slots and slots[-1][0] == c:
             slots[-1] = (c, slots[-1][1], e)
         elif not spanning:
             slots.append((c, s, e))
-        elif c < 0 or s >= bounds[c][1] or (slots and c == slots[-1][0]) or (n < len(pieces) - 1 and e > bounds[c][1]):
+        elif (
+            c < 0
+            or s >= bounds[c][1]
+            or (slots and c == slots[-1][0])
+            or (e > bounds[c][1] and (n < len(pieces) - 1 or e <= bounds[-1][1]))
+        ):
             return []
         else:
             slots.append((c, s, e))
