@@ -184,7 +184,7 @@ Loader: `Config.tags`, required, dict, unvalidated. Accessors `tag_defs` (line 7
 | `tags[].patterns[]` | Same marker shape as classes.yaml (`kind`, `pattern`, `any`, `all`, `scope`, `specificity`). Empty list means model or derived only. |
 | `derived[].tag` | Tag this rule emits. |
 | `derived[].confidence` | Float, default 0.9. |
-| `derived[].all_of` / `any_of` | Conditions. Metadata condition: `field`, `present`, `validated`, `min_confidence`, `value_matches` (regex). Document condition: `doc` (`page_count`, `extraction_confidence`, `is_scanned`, `char_count`, `method`) with `gt`, `lt`, `gte`, `lte`, `eq`. |
+| `derived[].all_of` / `any_of` | Conditions. Metadata condition: `field` (true when the field has a hit), `validated`, `min_confidence`, `value_matches` (regex). Document condition: `doc` (`page_count`, `extraction_confidence`, `is_scanned`, `char_count`, `method`) with `gt`, `lt`, `gte`, `lte`, `eq`. |
 
 ```yaml
 - name: gst_applicable
