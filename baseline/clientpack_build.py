@@ -55,13 +55,14 @@ from .clientpack_rules import (
     child_roles,
     clean_stem,
     dedup_rank,
+    fold,
     folder_tree,
     is_marked_copy,
     is_reference_image,
     key_gold,
     label_depth,
+    latin,
     match_label,
-    norm,
     wrapper_folders,
 )
 from .io import atomic_write_text
@@ -91,10 +92,10 @@ class _Place:
 
 @dataclass
 class _Schema:
-    """One cabinet's schema types, merged by normalised name."""
+    """One cabinet's schema types, merged by folded name."""
 
     types: dict[str, list[Row]] = field(default_factory=dict)
-    display: dict[str, tuple[str, str]] = field(default_factory=dict)  # norm -> (display name, first spelling)
+    display: dict[str, tuple[str, str]] = field(default_factory=dict)  # fold -> (display name, first spelling)
     merged: list[tuple[str, str]] = field(default_factory=list)
     renamed: list[str] = field(default_factory=list)
 
@@ -138,7 +139,7 @@ def _rel_path(row: Row) -> str:
 def _parts(row: Row, cabinet: str) -> Folder:
     """Folder parts below the cabinet, without a nested copy of the cabinet's own name."""
     parts = [p for p in row["folder"].split("/") if p]
-    while parts and norm(parts[0]) == norm(cabinet):
+    while parts and fold(parts[0]) == fold(cabinet):
         parts.pop(0)
     return tuple(parts)
 
@@ -158,7 +159,8 @@ def _exclude_reason(row: Row, has_samples: bool, type_labels: set[str], max_kb: 
 def _screen(cab: _Cabinet, max_kb: int) -> None:
     """Split the cabinet's rows into candidate documents and excluded files."""
     sample_folders = {(r["folder"], r["in_zip"]) for r in cab.rows if r["ext"].lower() in SAMPLE_EXT}
-    type_labels = {norm(p) for r in cab.rows for p in _parts(r, cab.name)} | {norm(t) for t in cab.types}
+    labels = [p for r in cab.rows for p in _parts(r, cab.name)] + list(cab.types)
+    type_labels = {k for lb in labels for k in (fold(lb), latin(lb))} - {""}
     for row in cab.rows:
         has_samples = (row["folder"], row["in_zip"]) in sample_folders
         reason = _exclude_reason(row, has_samples, type_labels, max_kb)
@@ -242,10 +244,10 @@ def _dedup_keys(
     at = _zip_stem_at(row, parts, archives)
     if at >= 0:
         lookups.append((cab.name, "/".join((*parts[:at], *parts[at + 1 :], row["name"])), size))
-    other = cabinets.get(norm(parts[0]), cab.name) if parts else cab.name
+    other = cabinets.get(fold(parts[0]), cab.name) if parts else cab.name
     if other != cab.name:
         rest = list(parts)
-        while rest and norm(rest[0]) == norm(other):
+        while rest and fold(rest[0]) == fold(other):
             rest.pop(0)
         lookups.append((other, "/".join((*rest, row["name"])), size))
     return own, lookups, other != cab.name
@@ -281,7 +283,7 @@ def _duplicate_groups(
 
 def _dedup(cabinets: list[_Cabinet]) -> None:
     """Keep one copy of each document; the rest are excluded as duplicates."""
-    names = {norm(c.name): c.name for c in cabinets}
+    names = {fold(c.name): c.name for c in cabinets}
     archives = {c.name: {(r["folder"], r["name"]) for r in c.rows if r["kind"] == "archive"} for c in cabinets}
     rows = [(cab, row) for cab in cabinets for row in cab.docs]
     keys = [_dedup_keys(cab, row, names, archives[cab.name]) for cab, row in rows]
@@ -389,11 +391,11 @@ def _taxonomy(cab: _Cabinet, manifest: list[ManifestRow], all_types: bool) -> li
     with_samples = {m.label for m in manifest if m.label}
     names = sorted((set(cab.types) | set(cab.mapping.values())) - {""}) if all_types else sorted(with_samples)
     classes = []
-    taken = {norm(n) for n in names} | {OTHER_CLASS}
+    taken = {fold(n) for n in names} | {OTHER_CLASS}
     for name in names:
-        labels = sorted(lb for lb, t in cab.mapping.items() if t == name and norm(lb) != norm(name))
-        cab.dropped_aliases += [(lb, name) for lb in labels if norm(lb) in taken]
-        aliases = [lb for lb in labels if norm(lb) not in taken]
+        labels = sorted(lb for lb, t in cab.mapping.items() if t == name and fold(lb) != fold(name))
+        cab.dropped_aliases += [(lb, name) for lb in labels if fold(lb) in taken]
+        aliases = [lb for lb in labels if fold(lb) not in taken]
         classes.append(TaxonomyClass(name=name, aliases=aliases, has_samples=name in with_samples))
     classes.append(TaxonomyClass(name=OTHER_CLASS, has_samples=any(not m.label for m in manifest)))
     return classes
@@ -420,7 +422,7 @@ def _write_cabinet(out: Path, cab: _Cabinet, all_types: bool) -> CabinetEntry:
 def _add_type(s: _Schema, row: Row) -> None:
     """File a schema row under its type, merging spellings that differ only in case and spacing."""
     raw = row["document_type"].strip()
-    key = norm(raw)
+    key = fold(raw)
     if not key:
         return
     if key not in s.display:
@@ -438,12 +440,12 @@ def _read_schema(schema: list[Row], names: list[str]) -> tuple[dict[str, _Schema
     A workbook belongs to the cabinet named by its nearest folder that is a
     cabinet name, so a copied cabinet's workbook ("A/B/x.xlsx") goes to B.
     """
-    by_norm = {norm(n): n for n in names}
+    by_fold = {fold(n): n for n in names}
     out: dict[str, _Schema] = {}
     skipped: list[str] = []
     for row in schema:
         folders = row["workbook"].replace("\\", "/").split("/")[:-1]
-        cabinet = next((by_norm[norm(p)] for p in reversed(folders) if norm(p) in by_norm), "")
+        cabinet = next((by_fold[fold(p)] for p in reversed(folders) if fold(p) in by_fold), "")
         if cabinet:
             _add_type(out.setdefault(cabinet, _Schema()), row)
         elif row["workbook"] not in skipped:

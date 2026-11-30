@@ -23,7 +23,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ..clientpack import ClientPack, ManifestRow, load_pack
-from ..clientpack_rules import fold, norm
+from ..clientpack_rules import fold
 from .client_report import MIN_CONTAINED_CHARS
 from .client_report import _pct as _pct  # re-exported for existing callers
 from .client_report import render_client_report as render_client_report
@@ -169,8 +169,8 @@ def _values(field: dict[str, Any]) -> list[str]:
 def _key_hits(pack: ClientPack, row: ManifestRow, record: dict[str, Any] | None) -> tuple[bool, bool, bool | None]:
     """(exact, loose, contained) for one document; contained is None when the gold is too short to test."""
     fields = (record or {}).get("metadata") or []
-    key = norm(pack.key_field(row.label))
-    key_values = [v for f in fields if key and norm(str(f.get("field", ""))) == key for v in _values(f)]
+    key = fold(pack.key_field(row.label))
+    key_values = [v for f in fields if key and fold(str(f.get("field", ""))) == key for v in _values(f)]
     gold, gold_loose = canon_key(row.key_gold), loose_key(row.key_gold)
     exact = bool(gold) and any(canon_key(v) == gold for v in key_values)
     loose = bool(gold_loose) and any(loose_key(v) == gold_loose for v in key_values)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import collections
 import statistics
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -33,10 +33,9 @@ class PRF(TypedDict):
 
 
 def keys_of(row: Record) -> list[str]:
-    """Every join key a row offers: doc_id with the file name, then each path in full and as a file name.
+    """Every key a row offers, for reports: doc_id with the file name, then each path in full and as a file name.
 
-    A row with no file name offers its doc_id alone. Byte-identical twins share a doc_id, so the
-    file name keeps each twin's gold row on its own prediction.
+    A row with no file name offers its doc_id alone, so byte-identical twins report apart.
     """
     doc_id = row.get("doc_id")
     name = next((Path(str(row[k])).name for k in ("filename", *KEYS[1:]) if row.get(k)), "")
@@ -49,11 +48,35 @@ def keys_of(row: Record) -> list[str]:
     return out
 
 
-def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str], list[str]]:
-    """Match gold to predictions on doc_id and file name, then path, then filename, then doc_id alone.
+def _doc(row: Record) -> str:
+    return str(row.get("doc_id") or "")
 
-    The doc_id alone pairs the gold rows still unmatched with the predictions still unused, one to
-    one in input order, so a renamed file and a gold row with no file name find their record.
+
+def _path(row: Record) -> str:
+    """The row's first path, with forward slashes."""
+    return next((str(row[k]).replace("\\", "/") for k in KEYS[1:] if row.get(k)), "")
+
+
+def _name(row: Record) -> str:
+    return str(row.get("filename") or _path(row)).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+# Join keys, strongest first. A row gives "" for a key it lacks.
+JOIN_STEPS: tuple[Callable[[Record], str], ...] = (
+    lambda r: f"{_doc(r)}\n{_path(r)}" if _doc(r) and _path(r) else "",
+    lambda r: f"{_doc(r)}\n{_name(r)}" if _doc(r) and _name(r) else "",
+    _doc,
+    _name,
+)
+
+
+def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str], list[str]]:
+    """Pair gold rows with predictions one to one, on doc_id and path, doc_id and file name, doc_id, file name.
+
+    Each step pairs only what earlier steps left, gold rows taking predictions in input order. The
+    file name alone pairs a gold row with a prediction only when one of them has no doc_id. So
+    byte-identical twins keep their own predictions, and a renamed file pairs on its doc_id, never
+    with another document that now has its old name.
 
     Args:
         gold: Gold records.
@@ -63,21 +86,19 @@ def join(gold: list[Record], pred: list[Record]) -> tuple[list[Pair], list[str],
         Matched (gold, prediction) pairs, keys of gold rows with no
         prediction, and keys of predictions no gold row used.
     """
-    index: dict[str, Record] = {}
-    for p in pred:
-        for k in keys_of(p):
-            index.setdefault(k, p)
-    hits: list[Record | None] = [next((index[k] for k in keys_of(g) if k in index), None) for g in gold]
+    hits: list[Record | None] = [None] * len(gold)
+    for key in JOIN_STEPS:
+        used = {id(h) for h in hits if h is not None}
+        free: dict[str, list[Record]] = {}
+        for p in pred:
+            if id(p) not in used and key(p):
+                free.setdefault(key(p), []).append(p)
+        for i, g in enumerate(gold):
+            bucket = free.get(key(g), []) if hits[i] is None else []
+            j = next((j for j, p in enumerate(bucket) if key is not _name or not (_doc(g) and _doc(p))), None)
+            if j is not None:
+                hits[i] = bucket.pop(j)
     used = {id(h) for h in hits if h is not None}
-    free: dict[str, list[Record]] = {}
-    for p in pred:
-        if p.get("doc_id") and id(p) not in used:
-            free.setdefault(str(p["doc_id"]), []).append(p)
-    for i, g in enumerate(gold):
-        left = free.get(str(g["doc_id"])) if hits[i] is None and g.get("doc_id") else None
-        if left:
-            hits[i] = left.pop(0)
-            used.add(id(hits[i]))
     pairs = [(g, h) for g, h in zip(gold, hits, strict=True) if h is not None]
     missing = [(keys_of(g) or ["?"])[0] for g, h in zip(gold, hits, strict=True) if h is None]
     extra = [keys_of(p)[0] for p in pred if id(p) not in used]

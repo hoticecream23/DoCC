@@ -84,6 +84,22 @@ def test_join_pairs_a_renamed_file_on_doc_id_after_the_exact_matches():
     assert [p["filename"] for _, p in pairs] == ["old.pdf", "B.pdf"] and missing == ["h"] and not extra
 
 
+def test_join_never_pairs_two_doc_ids_on_a_file_name_and_keeps_twins_on_their_own_paths():
+    gold = [{"doc_id": d, "filename": n, "label": d} for d, n in (("x", "1.pdf"), ("y", "2.pdf"))]
+    pred = [{"doc_id": "y", "filename": "1.pdf"}, {"doc_id": "x", "filename": "0.pdf"}]  # x renamed, y took its name
+    pairs, missing, extra = join(gold, pred)
+    assert [(g["label"], p["doc_id"]) for g, p in pairs] == [("x", "x"), ("y", "y")] and not missing and not extra
+    gold = [{"doc_id": "d", "path": f"C:/run/{f}/1.pdf", "label": f} for f in ("PI", "Copies")]
+    pred = [
+        {"doc_id": "d", "filename": "1.pdf", "source_path": rf"C:\run\{f}\1.pdf", "tag": f} for f in ("Copies", "PI")
+    ]
+    pairs, missing, extra = join(gold, pred)
+    assert [(g["label"], p["tag"]) for g, p in pairs] == [("PI", "PI"), ("Copies", "Copies")]
+    assert not missing and not extra
+    pairs, missing, extra = join([{**g, "path": g["label"] + "/1.pdf"} for g in gold], pred)  # paths differ: one each
+    assert len({id(p) for _, p in pairs}) == len(gold) and not missing and not extra
+
+
 def test_join_reports_unmatched_gold():
     gold = [{"doc_id": "abc", "label": "x"}, {"doc_id": "nope", "label": "y"}]
     pred = [{"doc_id": "abc"}]

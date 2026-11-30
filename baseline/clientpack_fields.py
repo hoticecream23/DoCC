@@ -13,7 +13,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from .clientpack import FIELD_OVERRIDES_FILE, ClientPackError, FieldSpec, read_yaml
-from .clientpack_rules import field_origin, norm, parse_dtype, parse_role, parse_source
+from .clientpack_rules import field_origin, fold, parse_dtype, parse_role, parse_source
 
 UNRECOGNISED_ROLE = "optional"
 ROLE_RANK = {"optional": 0, "required": 1, "key": 2}  # on a merge conflict the higher role wins
@@ -62,13 +62,13 @@ def unknown_overrides(raw: RawOverrides, types: dict[str, list[Row]]) -> list[st
     Returns:
         One line per unknown type or field, names as written.
     """
-    known = {norm(t): {norm(r["index_field"]) for r in rows} for t, rows in types.items()}
+    known = {fold(t): {fold(r["index_field"]) for r in rows} for t, rows in types.items()}
     out = []
     for type_name, fields in raw.items():
-        if norm(type_name) not in known:
+        if fold(type_name) not in known:
             out.append(f"type `{type_name}`")
             continue
-        out += [f"field `{type_name}` / `{f}`" for f in fields if norm(f) not in known[norm(type_name)]]
+        out += [f"field `{type_name}` / `{f}`" for f in fields if fold(f) not in known[fold(type_name)]]
     return out
 
 
@@ -116,7 +116,7 @@ def field_specs(type_name: str, rows: list[Row], raw: RawOverrides, notes: Field
         notes: Collects unrecognised roles and merge conflicts.
 
     Returns:
-        One spec per normalised field name, in first-seen order.
+        One spec per folded field name, in first-seen order.
 
     Raises:
         ClientPackError: An override value is outside the allowed set.
@@ -124,13 +124,13 @@ def field_specs(type_name: str, rows: list[Row], raw: RawOverrides, notes: Field
     merged: dict[str, tuple[dict[str, Any], bool]] = {}
     for row in rows:
         values, typed = _values(type_name, row, notes)
-        key = norm(values["name"])
+        key = fold(values["name"])
         if key in merged:
             _merge(type_name, merged[key][0], values, (merged[key][1], typed), notes)
             merged[key] = (merged[key][0], merged[key][1] or typed)
         else:
             merged[key] = (values, typed)
-    overrides = {norm(f): v for t, fields in raw.items() if norm(t) == norm(type_name) for f, v in fields.items()}
+    overrides = {fold(f): v for t, fields in raw.items() if fold(t) == fold(type_name) for f, v in fields.items()}
     try:
         return [FieldSpec.model_validate({**v, **overrides.get(k, {})}) for k, (v, _) in merged.items()]
     except ValidationError as e:

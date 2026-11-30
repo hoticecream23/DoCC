@@ -12,7 +12,7 @@ import yaml
 from baseline.cli import main
 from baseline.clientpack import ClientPackError, load_pack, materialize
 from baseline.clientpack_build import build_pack
-from baseline.clientpack_rules import field_origin, key_gold, match_label, norm, parse_dtype, parse_role
+from baseline.clientpack_rules import field_origin, fold, key_gold, match_label, parse_dtype, parse_role
 
 INVENTORY = """cabinet,folder,name,ext,size_kb,pages,in_zip,kind
 Acme,Acme/Payment Voucher,PV-14380.pdf,.pdf,120,1,,document
@@ -109,15 +109,23 @@ def test_an_english_label_matches_a_bilingual_type_name():
     )
 
 
-def test_arabic_names_with_an_ascii_token_fold_whole_and_bilingual_pairs_keep_their_english_half():
-    assert norm("رقم VAT") != norm("مبلغ VAT")
-    assert match_label("فواتير LPO", ["LPO", "فاتورة"]).target == ""
-    assert norm("Purchase Invoice / فاتورة شراء") == norm("Purchase Invoice (فاتورة شراء)") == "purchase invoice"
+def test_an_english_label_finds_the_one_bilingual_type_with_its_latin_form():
+    for name in ("Year السنة", "Year\nالسنة", "السنة (Year)", "Year / السنة"):
+        assert match_label("Year", [name, "Month الشهر"]).target == name
+    assert (
+        match_label("Purchase Invoice", ["فاتورة شراء (Purchase Invoice)"]).target == "فاتورة شراء (Purchase Invoice)"
+    )
+    assert match_label("VAT", ["رقم VAT", "مبلغ VAT"]).target == ""  # two types share "vat": no target
+    assert match_label("فواتير LPO", ["LPO", "فاتورة"]).target == ""  # no fallback for a label with Arabic
 
 
-def test_arabic_only_names_stay_distinct_and_non_empty():
-    names = [norm("رقم الفاتورة"), norm("التاريخ"), norm("فاتورة شراء")]
-    assert all(names) and len(set(names)) == len(names)
+def test_names_fold_to_distinct_non_empty_keys():
+    names = ["رقم VAT", "مبلغ (VAT)", "نسبة الضريبة (%)", "نسبة الخصم (%)", "المبلغ (AED)", "الضريبة (AED)"]
+    names += ["رقم الفاتورة", "التاريخ", "فاتورة شراء", "Purchase Invoice / فاتورة شراء", "Purchase Invoice"]
+    keys = [fold(n) for n in names]
+    assert all(keys) and len(set(keys)) == len(keys)
+    assert fold("رقم (VAT)") != fold("مبلغ (VAT)")
+    assert fold("كود") == fold("کود") and fold("علي") == fold("علی") and fold("رقم ٤٥") == "رقم 45"
 
 
 def test_label_matching_several_types_is_ambiguous():
@@ -202,8 +210,9 @@ def test_dtype_and_date_format_parse():
     assert parse_dtype("Numeric (3 Decimal Place)") == ("number", None)
 
 
-def test_unrecognised_field_type_has_no_role():
+def test_field_type_role_reads_the_latin_form_and_unknown_text_has_none():
     assert parse_role("Maybe") is None
+    assert parse_role("Key / مفتاح") == "key"  # keywords read the latin form
 
 
 def test_field_origin_rules():
@@ -213,6 +222,7 @@ def test_field_origin_rules():
     assert field_origin("PV No", "Key", {"db_field": "PVNO"}, "key") == "document"
     assert field_origin("Box No", "Required", {}, "required") == "manual"
     assert field_origin("Year / السنة", "Required", {}, "required") == "manual"
+    assert field_origin("Year السنة", "Key", {}, "key") == "manual"
 
 
 def test_fields_yaml_records_roles_and_origins(pack: Path):

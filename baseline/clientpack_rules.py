@@ -32,10 +32,6 @@ DATE_WORD = re.compile(r"^\s*date\b", re.IGNORECASE)  # "Date(...)" is a date; "
 # so "Payment Voucher" does not become "Payment Voucher Transfer".
 MIN_LABEL_COVERAGE = 0.75
 TYPE_QUALIFIER = re.compile(r"\([^)]*\)|\s[-–—]+.*$")  # "(Local GRN)" and " - Yellow" qualify a type
-# A bilingual name splits on these into ASCII and Arabic segments: "Purchase Invoice / فاتورة شراء".
-NAME_SEPARATOR = re.compile(r"[/|\\()\-\u2013\u2014]")
-ARABIC_SCRIPT = re.compile("[\u0600-\u06ff\ufb50-\ufdff\ufe70-\ufeff]")
-ASCII_ALNUM = re.compile(r"[0-9A-Za-z]")
 # Folders that only wrap the type folders: "Acme/Samples/Purchase Invoice/...".
 WRAPPER_NAMES = frozenset({"samples", "sample", "documents", "docs", "exporteddocuments"})
 
@@ -63,7 +59,7 @@ ROLE_BY_FIELD_TYPE = {
 }
 FIXED_FIELD_TYPE = "fixed"
 # Values staff type in while indexing. They are not printed on the paper.
-# Whole normalised field names: "Year" is a filing field, "Model Year" is printed on the document.
+# Whole latin field names: "Year" is a filing field, "Model Year" is printed on the document.
 OPERATIONAL_NAMES = frozenset({"year", "month", "box", "pouch", "bundle", "remark", "remarks", "verified"})
 # Phrases that are operational wherever they occur in the name.
 OPERATIONAL_PHRASES = (
@@ -88,10 +84,11 @@ ERP_METHOD_MARK = "autofil"  # "Autofil(DB)", the client's spelling
 INDEXING_METHOD_KEY = "indexing method"
 DB_FIELD_KEY = "db_field"
 # Arabic spellings folded by fold: hamza and wasla alefs to bare alef, alef maqsura to ya, ta marbuta to ha,
-# Arabic-Indic and Extended Arabic-Indic digits to 0-9; harakat, superscript alef and tatweel dropped.
+# Persian kaf and yeh to Arabic kaf and ya, Arabic-Indic and Extended Arabic-Indic digits to 0-9;
+# harakat, superscript alef and tatweel dropped.
 ARABIC_FOLD = str.maketrans(
-    "أإآٱىة" + "".join(map(chr, [*range(0x0660, 0x066A), *range(0x06F0, 0x06FA)])),
-    "اااايه" + "0123456789" * 2,
+    "أإآٱىةکی" + "".join(map(chr, [*range(0x0660, 0x066A), *range(0x06F0, 0x06FA)])),
+    "اااايهكي" + "0123456789" * 2,
     "".join(map(chr, [*range(0x064B, 0x0660), 0x0670, 0x0640])),
 )
 
@@ -99,38 +96,33 @@ ARABIC_FOLD = str.maketrans(
 def fold(text: str) -> str:
     """NFKC, case folded, Arabic spelling folded, punctuation to spaces, whitespace collapsed.
 
+    The identity key of every name and value: two names are the same type, field, cabinet or
+    key value only when their folds are equal, and a name with any letter or digit folds non-empty.
+
     Args:
-        text: A key value, or an Arabic-only name.
+        text: Any label, type name, field name, file stem or key value.
 
     Returns:
-        The folded form; "رقم ٤٥" -> "رقم 45".
+        The folded form; "Delivery Note - Yellow" -> "delivery note yellow", "رقم ٤٥" -> "رقم 45".
     """
     folded = unicodedata.normalize("NFKC", text).casefold().translate(ARABIC_FOLD)
     return " ".join(re.sub(r"[\W_]+", " ", folded).split())
 
 
-def norm(text: str) -> str:
-    """ASCII letters and digits lower-cased, the rest to spaces, for an ASCII or bilingual name; else fold.
+def latin(text: str) -> str:
+    """ASCII letters and digits lower-cased, everything else to spaces, whitespace collapsed.
 
-    A name is bilingual when NAME_SEPARATOR splits it into segments that are each ASCII or Arabic
-    with no ASCII letter or digit, with both kinds present. It keeps only its English half, so
-    "Year / السنة" still matches "Year". Any other name folds whole, so "رقم VAT" and "مبلغ VAT"
-    stay apart and "فواتير LPO" does not become "LPO".
+    Never an identity key: "رقم VAT" and "مبلغ VAT" both give "vat", "السنة" gives "".
+    Only for keyword checks (role, origin, wrapper folders, index-field screenshots) and as
+    the fallback of a label lookup, where an ASCII label finds "Year السنة" through "year".
 
     Args:
-        text: Any label, type name or field name.
+        text: A field type, field name, folder name or label.
 
     Returns:
-        The normalised form; "Delivery Note - Yellow" -> "delivery note yellow", "رقم ٤٥" -> "رقم 45".
+        The ASCII form; "Year / السنة" -> "year".
     """
-    kinds = {
-        "ascii" if s.isascii() else "arabic" if ARABIC_SCRIPT.search(s) and not ASCII_ALNUM.search(s) else "other"
-        for s in NAME_SEPARATOR.split(text)
-        if s.strip()
-    }
-    if "ascii" in kinds and kinds <= {"ascii", "arabic"}:
-        return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split())
-    return fold(text)
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split())
 
 
 def compact(text: str) -> str:
@@ -165,21 +157,24 @@ def _covers(label_words: set[str], type_name: str) -> bool:
     The label covers at least MIN_LABEL_COVERAGE of the type's words, or all
     words outside the type's qualifier ("(Local GRN)", " - Yellow").
     """
-    words = norm(type_name).split()
+    words = fold(type_name).split()
     covered = sum(w in label_words for w in words)
-    core = set(norm(TYPE_QUALIFIER.sub(" ", type_name)).split())
+    core = set(fold(TYPE_QUALIFIER.sub(" ", type_name)).split())
     return covered >= MIN_LABEL_COVERAGE * len(words) or (bool(core) and core <= label_words)
 
 
 def match_label(label: str, types: Iterable[str]) -> LabelMatch:
     """Match a folder or file label to one schema type name.
 
-    Three steps, first decisive one wins: exact match of the normalised
-    names, then a type name that starts with the label ("LGRN" ->
-    "LGRN (Local GRN)"), then a type whose words include all the label's
-    words. A step that hits several types stops the search with no target.
-    A single prefix or word hit counts only when ``_covers`` holds; else it
-    comes back as ``loose`` with no target.
+    Three steps on the folded names, first decisive one wins: exact match,
+    then a type name that starts with the label ("LGRN" -> "LGRN (Local
+    GRN)"), then a type whose words include all the label's words. A step
+    that hits several types stops the search with no target. A single prefix
+    or word hit counts only when ``_covers`` holds; else it comes back as
+    ``loose`` with no target. When no step gives a target or several types,
+    a label with no letter or digit outside ASCII takes the one type whose
+    ``latin`` form equals it: "Year" finds "Year السنة". Two such types give
+    no target, so "VAT" finds neither "رقم VAT" nor "مبلغ VAT".
 
     Args:
         label: The folder name or file stem.
@@ -188,23 +183,28 @@ def match_label(label: str, types: Iterable[str]) -> LabelMatch:
     Returns:
         The target type, or "" with the candidates when ambiguous.
     """
-    n = norm(label)
+    n = fold(label)
     if not n:
         return LabelMatch("")
     words = set(n.split())
-    normed = {t: norm(t) for t in types}
+    folded = {t: fold(t) for t in types}
     steps = (
         lambda t: t == n,
         lambda t: t.startswith(n + " "),
         lambda t: words <= set(t.split()),
     )
+    found = LabelMatch("")
     for exact, step in zip((True, False, False), steps, strict=True):
-        hits = sorted(t for t, nt in normed.items() if step(nt))
+        hits = sorted(t for t, ft in folded.items() if step(ft))
         if len(hits) > 1:
             return LabelMatch("", tuple(hits))
         if hits:
-            return LabelMatch(hits[0]) if exact or _covers(words, hits[0]) else LabelMatch("", loose=hits[0])
-    return LabelMatch("")
+            if exact or _covers(words, hits[0]):
+                return LabelMatch(hits[0])
+            found = LabelMatch("", loose=hits[0])
+            break
+    same = [t for t in folded if latin(t) == n] if latin(label) == n else []
+    return LabelMatch(same[0]) if len(same) == 1 else found
 
 
 def clean_stem(name: str) -> str:
@@ -264,7 +264,7 @@ def parse_role(field_type: str) -> str | None:
     Returns:
         key, required or optional; None for blank or unknown text.
     """
-    return ROLE_BY_FIELD_TYPE.get(norm(field_type))
+    return ROLE_BY_FIELD_TYPE.get(latin(field_type))
 
 
 def parse_source(source: str) -> dict[str, str]:
@@ -294,12 +294,12 @@ def field_origin(name: str, field_type: str, source: dict[str, str], role: str) 
         or a db_field on a non-key row); manual for an OPERATIONAL_NAMES name
         or a name holding an OPERATIONAL_PHRASES phrase; else document.
     """
-    if norm(field_type) == FIXED_FIELD_TYPE:
+    if latin(field_type) == FIXED_FIELD_TYPE:
         return "fixed"
     erp_method = ERP_METHOD_MARK in source.get(INDEXING_METHOD_KEY, "").lower()
     if erp_method or (source.get(DB_FIELD_KEY) and role != "key"):
         return "erp"
-    n = norm(name)
+    n = latin(name)
     return "manual" if n in OPERATIONAL_NAMES or OPERATIONAL_PHRASE.search(n) else "document"
 
 
@@ -309,7 +309,7 @@ def is_reference_image(name: str, folder_has_samples: bool, type_labels: set[str
     Args:
         name: File name.
         folder_has_samples: The same folder also holds .pdf or .tif files.
-        type_labels: Normalised folder labels and schema type names of the cabinet.
+        type_labels: Folded and latin forms of the cabinet's folder labels and schema type names.
 
     Returns:
         True for an image in a sample folder, named after a type, or naming index fields.
@@ -317,8 +317,7 @@ def is_reference_image(name: str, folder_has_samples: bool, type_labels: set[str
     path = PurePosixPath(name)
     if path.suffix.lower() not in IMAGE_EXT:
         return False
-    stem = norm(path.stem)
-    return folder_has_samples or stem in type_labels or INDEX_FIELD_MARK in stem
+    return folder_has_samples or fold(path.stem) in type_labels or INDEX_FIELD_MARK in latin(path.stem)
 
 
 Folder = tuple[str, ...]
@@ -368,7 +367,7 @@ def wrapper_folders(parts: Iterable[Folder], matches: Callable[[str], bool], has
             if prefix in holds or not kids or matches(name):
                 seen[prefix] = False
             elif not has_schema:
-                seen[prefix] = norm(name) in WRAPPER_NAMES
+                seen[prefix] = latin(name) in WRAPPER_NAMES
             else:
                 seen[prefix] = any(matches(k) or wrapper(prefix + (k,)) for k in kids)
         return seen[prefix]
