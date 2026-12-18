@@ -44,7 +44,8 @@ def test_health(client, cfg):
 
 
 def test_process_pdf_returns_a_record(client, corpus):
-    r = _upload(client, "process", "invoice_native.pdf", (corpus / "invoice_native.pdf").read_bytes())
+    data = (corpus / "invoice_native.pdf").read_bytes()
+    r = client.post(f"{V1}/documents/process?view=full", files={"file": ("invoice_native.pdf", data)})
     assert r.status_code == 200
     assert r.json()["filename"] == "invoice_native.pdf" and r.json()["classification"]["label"]
 
@@ -185,7 +186,8 @@ def _poll(client, job_id, timeout=60.0):
 
 def _process(client, corpus, name, cabinet=None):
     data = {"cabinet_id": cabinet} if cabinet else None
-    r = client.post(f"{V1}/documents/process", files={"file": (name, (corpus / name).read_bytes())}, data=data)
+    files = {"file": (name, (corpus / name).read_bytes())}
+    r = client.post(f"{V1}/documents/process", files=files, data=data, params={"view": "full"})
     assert r.status_code == 200
     return r.json()
 
@@ -325,3 +327,127 @@ def test_registry_reads_are_503_without_a_store(cfg, tmp_path, monkeypatch):
     with _client(cfg, tmp_path, monkeypatch) as c:
         codes = [c.get(f"{V1}{p}").status_code for p in ("/cabinets", "/cabinets/x/doc_types", "/documents/x/fields")]
     assert codes == [503, 503, 503]
+
+
+# DCS MES contract (api/dcs.py).
+
+VIEW_KEYS = {"doc_id", "doctype", "confidence", "status", "fields", "tags", "dms_path"}
+FIELD_KEYS = {"name", "value", "normalized_value", "confidence", "validated", "page", "bbox"}
+
+
+def _post(client, route, name, data, mode=None, params=None):
+    form = {"classification_mode": mode} if mode else None
+    return client.post(f"{V1}/documents/{route}", files={"file": (name, data)}, data=form, params=params)
+
+
+def _poll_status(client, ref, timeout=60.0):
+    end = time.monotonic() + timeout
+    while True:
+        body = client.get(f"{V1}/documents/status/{ref}").json()
+        if body["status"] != "IN_PROGRESS" or time.monotonic() > end:
+            return body
+        time.sleep(0.1)
+
+
+def test_sync_process_answers_the_dcs_view_with_boxes_on_the_grid(client, corpus):
+    body = _post(client, "process", "invoice_native.pdf", (corpus / "invoice_native.pdf").read_bytes()).json()
+    assert set(body) == VIEW_KEYS and body["dms_path"] is None
+    assert body["status"] in ("AUTO_FILED", "HITL_REVIEW", "FAILED") and isinstance(body["tags"], list)
+    assert body["fields"] and all(set(f) == FIELD_KEYS for f in body["fields"])
+    boxes = [f["bbox"] for f in body["fields"] if f["bbox"] is not None]
+    assert boxes and all(len(b) == 4 and all(isinstance(v, int) and 0 <= v <= 1000 for v in b) for b in boxes)
+    assert all(b[0] <= b[2] and b[1] <= b[3] for b in boxes)
+
+
+def test_a_text_upload_has_no_boxes(client, corpus):
+    body = _post(client, "process", "receipt.txt", (corpus / "receipt.txt").read_bytes()).json()
+    assert body["fields"] and all(f["bbox"] is None for f in body["fields"])
+
+
+@pytest.mark.parametrize(
+    ("mode", "code", "text"),
+    [
+        ("CURRENT_DESIGNED", 200, None),
+        ("HYBRID_5B", 400, "process_async"),
+        ("HYBRID_DESIGN_DECISION_2B", 400, "process_async"),
+        ("DECISION_2B", 400, "not supported"),
+        ("BOGUS", 400, "unknown classification_mode"),
+    ],
+)
+def test_sync_modes(client, mode, code, text):
+    r = _post(client, "process", "x.txt", b"Invoice No: 123", mode)
+    assert r.status_code == code and (text is None or text in r.json()["error"])
+
+
+def test_async_decision_mode_is_400(client):
+    r = _post(client, "process_async", "x.txt", b"Invoice No: 123", "DECISION_5B")
+    assert r.status_code == 400 and "not supported" in r.json()["error"]
+
+
+def test_async_current_designed_runs_the_baseline_without_a_vlm(client, corpus, tmp_path):
+    from baseline.schema import compute_doc_id
+
+    assert not client.get(f"{V1}/health").json()["cascade"]
+    pdf = corpus / "invoice_native.pdf"
+    r = _post(client, "process_async", "invoice_native.pdf", pdf.read_bytes(), "CURRENT_DESIGNED")
+    assert r.status_code == 202
+    accepted = r.json()
+    assert accepted["doc_id"] == compute_doc_id(pdf) and accepted["status"] == "IN_PROGRESS"
+    assert accepted["progress"] == 10 and accepted["job_id"]
+    by_job = _poll_status(client, accepted["job_id"])
+    assert by_job["status"] == "COMPLETED" and by_job["progress"] == 100 and by_job["doc_id"] == accepted["doc_id"]
+    assert set(by_job["result"]) == VIEW_KEYS and any(f["bbox"] for f in by_job["result"]["fields"])
+    by_doc = client.get(f"{V1}/documents/status/{accepted['doc_id']}").json()
+    assert by_doc["job_id"] == accepted["job_id"] and by_doc["result"] == by_job["result"]
+    full = client.get(f"{V1}/documents/status/{accepted['job_id']}", params={"view": "full"}).json()
+    assert full["result"]["filename"] == "invoice_native.pdf" and "classification" in full["result"]
+    assert client.get(f"{V1}/jobs/{accepted['job_id']}").json()["state"] == "done"
+    assert list((tmp_path / "uploads").iterdir()) == []
+
+
+def test_status_after_a_restart_reads_the_job_and_the_store(cfg, corpus, tmp_path, monkeypatch):
+    pdf = (corpus / "invoice_native.pdf").read_bytes()
+    with _client(cfg, tmp_path, monkeypatch) as c:
+        accepted = _post(c, "process_async", "invoice_native.pdf", pdf, "CURRENT_DESIGNED").json()
+        assert _poll_status(c, accepted["job_id"])["status"] == "COMPLETED"
+    with _client(cfg, tmp_path, monkeypatch) as c:
+        by_job = c.get(f"{V1}/documents/status/{accepted['job_id']}").json()
+        by_doc = c.get(f"{V1}/documents/status/{accepted['doc_id']}").json()
+        unknown = c.get(f"{V1}/documents/status/nope")
+    assert by_job["status"] == "COMPLETED" and by_job["doc_id"] == accepted["doc_id"]
+    assert by_doc["status"] == "COMPLETED" and by_doc["job_id"] is None and set(by_doc["result"]) == VIEW_KEYS
+    assert by_doc["result"]["doc_id"] == accepted["doc_id"] and unknown.status_code == 404
+
+
+def test_hybrid_async_records_the_requested_mode(cfg, corpus, tmp_path, monkeypatch):
+    from vlm_stub import chat, serve
+
+    from cascade.prompt import response_schema
+
+    names = response_schema(cfg)["properties"]["fields"]["required"]
+    answer = chat(json.dumps({"class": "unknown", "fields": {n: [] for n in names}}))
+    with serve([(200, answer, 0, None)]) as (url, _), _client(cfg, tmp_path, monkeypatch, url, "test-model") as c:
+        pdf = (corpus / "invoice_native.pdf").read_bytes()
+        accepted = _post(c, "process_async", "invoice_native.pdf", pdf, "HYBRID_DESIGN_DECISION_2B").json()
+        done = _poll_status(c, accepted["job_id"])
+    assert done["status"] == "COMPLETED" and set(done["result"]) == VIEW_KEYS
+    with closing(db.connect(tmp_path / "docc.sqlite")) as conn:
+        prov = json.loads(conn.execute("SELECT prov_json FROM provenance").fetchone()[0])
+    assert prov["classification_mode"] == "HYBRID_2B"
+
+
+def test_ocr_text_is_the_stored_text(client, corpus):
+    rec = _process(client, corpus, "receipt.txt")
+    got = client.get(f"{V1}/documents/{rec['doc_id']}/ocr_text").json()
+    assert got == {"doc_id": rec["doc_id"], "ocr_text": rec["text"]["full"]}
+    assert client.get(f"{V1}/documents/nope/ocr_text").status_code == 404
+
+
+def test_schemas_list_each_doc_type_with_its_fields(client, cfg):
+    got = {s["doc_type"]: s["fields"] for s in client.get(f"{V1}/schemas").json()}
+    assert list(got) == cfg.class_names
+    for fields in got.values():
+        assert all({"name", "type", "regex", "validator", "normalizer", "multi"} <= set(f) for f in fields)
+    scoped = next(f for f in cfg.field_defs if f.get("classes"))
+    for doc_type, fields in got.items():
+        assert (scoped["name"] in [f["name"] for f in fields]) == (doc_type in scoped["classes"])

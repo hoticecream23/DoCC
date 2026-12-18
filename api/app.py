@@ -6,6 +6,12 @@ Baseline runs synchronously in the request. Cascade runs as a background job
 (12-40 s per document), polled at GET /jobs/{job_id}. Without a VLM model the
 cascade route answers 503, like the demo server.
 
+The DCS MES contract (api/dcs.py): `classification_mode` picks the pipeline
+(CURRENT_DESIGNED baseline, HYBRID_* cascade, async only), the process routes
+and GET /documents/status/{id} answer the spec's view unless `?view=full`, and
+GET /schemas and /documents/{doc_id}/ocr_text are the spec's read routes.
+preview_image is not served: uploads are deleted after processing (later phase).
+
 With `db.path` set (a relative path resolves in `root`), every record the API
 produces is upserted into the SQLite store, jobs live in its `jobs` table, and
 the document read routes serve from it. With `db.path: null` jobs stay in
@@ -46,7 +52,18 @@ from fastapi import APIRouter, FastAPI, Form, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from api.jobs import DEFAULT_WORKERS, MAX_PENDING_JOBS, Busy, InMemoryJobStore, Job, JobRunner, SqliteJobStore
+from api import dcs
+from api.dcs import HYBRID_MODES, BoxKey, DcsStatus, DcsView, Mode, field_boxes, parse_mode
+from api.jobs import (
+    DEFAULT_WORKERS,
+    MAX_FINISHED_JOBS,
+    MAX_PENDING_JOBS,
+    Busy,
+    InMemoryJobStore,
+    Job,
+    JobRunner,
+    SqliteJobStore,
+)
 from baseline import db, db_registry
 from baseline.config import DEFAULT_DB_NAME, Config, load_config
 from baseline.errors import (
@@ -59,9 +76,8 @@ from baseline.errors import (
 )
 from baseline.extract import SUPPORTED_EXT
 from baseline.pipeline import Models, process_document
-from baseline.schema import DocumentRecord
+from baseline.schema import DocumentRecord, compute_doc_id
 from cascade.config import CascadeConfig, VLMSettings, load_cascade_config, require_model, vlm_settings
-from cascade.runner import Provenance
 from cascade.runner import process_document as cascade_process
 from cascade.vlm import Backend, VLMClient
 
@@ -108,6 +124,11 @@ _TEMP_NAME = re.escape(UPLOAD_PREFIX) + r"[A-Za-z0-9_]+"
 SHORT_PATH_CHARS = 32768
 # Characters left unencoded in the percent-encoded path forms that are scrubbed.
 PERCENT_SAFE_SETS = ("/:", "/", "")
+# Response shapes: the DCS MES view (dcs.DcsView) or the full DocumentRecord.
+VIEW_DCS, VIEW_FULL = "dcs", "full"
+VIEW_PATTERN = f"^({VIEW_DCS}|{VIEW_FULL})$"
+# Field boxes and job -> doc_id links kept in memory for the status route; a restart drops them.
+MAX_REMEMBERED = MAX_FINISHED_JOBS + MAX_PENDING_JOBS
 
 trace_id: ContextVar[str] = ContextVar("trace_id", default="")
 # This request's uploads: saved file -> client file name. A dict set per request, filled by save().
@@ -223,6 +244,40 @@ class ApiState:
     _backend: list[Backend] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     db_lock: threading.Lock = field(default_factory=threading.Lock)
+    # doc_id -> field boxes, and job_id -> doc_id; both bounded by MAX_REMEMBERED, oldest out first.
+    boxes: dict[str, dict[BoxKey, list[int] | None]] = field(default_factory=dict)
+    job_docs: dict[str, str] = field(default_factory=dict)
+    _seen_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def remember(self, doc_id: str, boxes: dict[BoxKey, list[int] | None] | None = None, job_id: str = "") -> None:
+        """Keep a document's field boxes, or the job that makes it, for the status route.
+
+        Args:
+            doc_id: The document.
+            boxes: From dcs.field_boxes; merged into what is kept.
+            job_id: The job producing the document; empty for none.
+        """
+        with self._seen_lock:
+            if boxes is not None:
+                self.boxes[doc_id] = {**self.boxes.pop(doc_id, {}), **boxes}
+            if job_id:
+                self.job_docs[job_id] = doc_id
+            for kept in (self.boxes, self.job_docs):
+                while len(kept) > MAX_REMEMBERED:
+                    kept.pop(next(iter(kept)))
+
+    def latest_job(self, doc_id: str) -> str | None:
+        """The newest remembered job for a doc_id, or None."""
+        with self._seen_lock:
+            return next((j for j, d in reversed(self.job_docs.items()) if d == doc_id), None)
+
+    def shown(self, record: DocumentRecord, view: str) -> DcsView | DocumentRecord:
+        """The record in the requested view."""
+        if view == VIEW_FULL:
+            return record
+        with self._seen_lock:
+            boxes = self.boxes.get(record.doc_id)
+        return dcs.view(record, boxes)
 
     def backend(self) -> Backend:
         """Return the VLM backend, building it on first use.
@@ -260,7 +315,7 @@ class ApiState:
             raise BadInput(CABINET_ID_ERROR)
         return value
 
-    def persist(self, record: DocumentRecord, provenance: Provenance | None = None, *, trace: str = "") -> None:
+    def persist(self, record: DocumentRecord, provenance: Mapping[str, Any] | None = None, *, trace: str = "") -> None:
         """Upsert a record, and its cascade provenance, into the store if there is one.
 
         Each record gets its own run carrying the request trace id, and an
@@ -355,6 +410,8 @@ class ApiState:
 
 
 CabinetForm = Annotated[str | None, Form()]
+ModeForm = Annotated[str | None, Form()]
+ViewQuery = Annotated[str, Query(pattern=VIEW_PATTERN)]
 
 
 def _routes(api: ApiState) -> APIRouter:
@@ -366,45 +423,68 @@ def _routes(api: ApiState) -> APIRouter:
     def health() -> dict[str, bool | str]:
         return {"status": "ok", "baseline": True, "cascade": bool(api.vlm.model and api.vlm.base_url)}
 
-    @router.post("/documents/process", response_model=DocumentRecord)
-    def process(file: UploadFile, cabinet_id: CabinetForm = None) -> DocumentRecord:
+    @router.post("/documents/process", response_model=DcsView | DocumentRecord)
+    def process(
+        file: UploadFile,
+        cabinet_id: CabinetForm = None,
+        classification_mode: ModeForm = None,
+        view: ViewQuery = VIEW_DCS,
+    ) -> DcsView | DocumentRecord:
+        mode = parse_mode(classification_mode, Mode.CURRENT_DESIGNED)
+        if mode in HYBRID_MODES:
+            raise BadInput(
+                f"{mode.value} runs the VLM (11-40 s per document); use POST {PREFIX}/documents/process_async"
+            )
         if not sync_slots.acquire(blocking=False):
             raise Busy("too many documents in process; retry later")
         try:
             cabinet = api.cabinet(cabinet_id)
             path, name = api.save(file)
             try:
-                record, _ = process_document(path, api.cfg, api.models, cabinet)
+                record, sidecar = process_document(path, api.cfg, api.models, cabinet)
             finally:
                 _discard(path)
             record = _cleaned(record, path, name)
             api.persist(record)
-            return record
+            api.remember(record.doc_id, field_boxes(record, sidecar))
+            return api.shown(record, view)
         finally:
             sync_slots.release()
 
     @router.post("/documents/process_async", status_code=status.HTTP_202_ACCEPTED)
-    def process_async(file: UploadFile, cabinet_id: CabinetForm = None) -> dict[str, str]:
+    def process_async(
+        file: UploadFile, cabinet_id: CabinetForm = None, classification_mode: ModeForm = None
+    ) -> dict[str, str | int]:
+        mode = parse_mode(classification_mode, Mode.HYBRID_5B)
         cabinet = api.cabinet(cabinet_id)
-        backend = api.backend()  # 503 before anything is saved
+        backend = api.backend() if mode in HYBRID_MODES else None  # 503 before anything is saved
         path, name = api.save(file)
         tid = trace_id.get()  # the job thread does not see this request's context
 
         def work() -> DocumentRecord:
-            result = cascade_process(path, api.cfg, api.ccfg, backend, api.models, cabinet)
-            record = _cleaned(result.record, path, name)
-            result.provenance["filename"] = name
-            errors = result.provenance.get("errors") or []
-            result.provenance["errors"] = [scrub(e, {path: name}) for e in errors]
-            api.persist(record, result.provenance, trace=tid)
+            if backend is None:  # CURRENT_DESIGNED: the baseline, no VLM
+                record, sidecar = process_document(path, api.cfg, api.models, cabinet, doc_id)
+                record = _cleaned(record, path, name)
+                api.persist(record, trace=tid)
+            else:  # both hybrids run the configured VLM; the requested mode is kept in the provenance
+                result = cascade_process(path, api.cfg, api.ccfg, backend, api.models, cabinet, doc_id)
+                record, sidecar = _cleaned(result.record, path, name), result.sidecar
+                result.provenance["filename"] = name
+                errors = result.provenance.get("errors") or []
+                result.provenance["errors"] = [scrub(e, {path: name}) for e in errors]
+                api.persist(record, {**result.provenance, "classification_mode": mode.value}, trace=tid)
+            api.remember(record.doc_id, field_boxes(record, sidecar))
             return record
 
         try:
+            doc_id = compute_doc_id(path)
             # The runner removes the upload when the job ends, even one that never ran.
-            return {"job_id": api.runner.submit(work, tid, cabinet, cleanup=lambda: _discard(path))}
+            job_id = api.runner.submit(work, tid, cabinet, cleanup=lambda: _discard(path))
         except BaseException:  # the job never started, so the upload is this route's to remove
             _discard(path)
             raise
+        api.remember(doc_id, job_id=job_id)
+        return {"doc_id": doc_id, "job_id": job_id, "status": "IN_PROGRESS", "progress": dcs.PROGRESS_QUEUED}
 
     router.include_router(_read_routes(api))
     return router
@@ -419,6 +499,30 @@ def _read_routes(api: ApiState) -> APIRouter:
         if found is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown job id")
         return found
+
+    @router.get("/documents/status/{ref}", response_model=DcsStatus)
+    def document_status(ref: str, view: ViewQuery = VIEW_DCS) -> DcsStatus:
+        """A job_id or a doc_id: its job if one is known, else the stored record as COMPLETED."""
+        found = api.runner.get(ref)
+        if found is None and (job_id := api.latest_job(ref)) is not None:
+            found = api.runner.get(job_id)
+        if found is not None:
+            return _job_status(api, found, view)
+        record = api.read(lambda conn: db.get_document(conn, ref)) if api.conn is not None else None
+        if record is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown job_id or doc_id")
+        shown = api.shown(_named(record, record.filename), view)
+        progress, stage = dcs.PROGRESS_DONE, dcs.STAGE_DONE
+        return DcsStatus(
+            doc_id=ref, job_id=None, status="COMPLETED", progress=progress, current_stage=stage, result=shown
+        )
+
+    @router.get("/documents/{doc_id}/ocr_text")
+    def ocr_text(doc_id: str, cabinet_id: str | None = None) -> dict[str, str]:
+        found: DocumentRecord | None = _of_document(api, doc_id, cabinet_id, db.get_document)
+        if found is None:  # stored, but its record_json no longer parses
+            raise HTTPException(HTTP_UNREADABLE, UNREADABLE_RECORD_ERROR)
+        return {"doc_id": doc_id, "ocr_text": found.text.full}
 
     @router.get("/documents")
     def documents(
@@ -459,6 +563,10 @@ def _read_routes(api: ApiState) -> APIRouter:
 def _cabinet_routes(api: ApiState) -> APIRouter:
     router = APIRouter()
 
+    @router.get("/schemas")
+    def schemas() -> list[dict[str, Any]]:
+        return dcs.schemas(api.cfg)
+
     @router.get("/cabinets")
     def cabinets() -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = api.read(db_registry.list_cabinets)
@@ -484,6 +592,21 @@ def _cleaned(record: DocumentRecord, path: Path, name: str) -> DocumentRecord:
     errors = [scrub(e, {path: name}) for e in record.diagnostics.errors]
     diagnostics = record.diagnostics.model_copy(update={"errors": errors})
     return _named(record, name).model_copy(update={"diagnostics": diagnostics})
+
+
+def _job_status(api: ApiState, job: Job, view: str) -> DcsStatus:
+    """A job as the spec's status: coarse progress and stage from its state."""
+    progress, stage = dcs.JOB_PROGRESS[job.state]
+    doc_id = api.job_docs.get(job.job_id) or (job.result.doc_id if job.result is not None else None)
+    return DcsStatus(
+        doc_id=doc_id,
+        job_id=job.job_id,
+        status=dcs.JOB_STATUS.get(job.state, "IN_PROGRESS"),
+        progress=progress,
+        current_stage=stage,
+        result=None if job.result is None else api.shown(job.result, view),
+        error=job.error,
+    )
 
 
 def _of_document(
