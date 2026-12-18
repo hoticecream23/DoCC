@@ -98,3 +98,11 @@ def test_an_unrelated_note_keeps_the_record_auto():
     record = _record()
     record.diagnostics.notes.append("cascade: total value is only in text not sent but read anyway")
     assert db_registry.routing_status(record) == db_registry.ROUTE_AUTO
+
+
+# 3. Never auto-file a class below AUTO_FILE_MIN.
+
+
+@pytest.mark.parametrize(("conf", "route"), [(0.84, db_registry.ROUTE_REVIEW), (0.85, db_registry.ROUTE_AUTO)])
+def test_a_class_below_the_auto_file_gate_routes_to_review(conf, route):
+    assert db_registry.routing_status(_record(conf=conf)) == route

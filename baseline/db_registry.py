@@ -31,6 +31,9 @@ ROUTE_AUTO = "auto"
 ROUTE_REVIEW = "review"
 ROUTE_FAILED = "failed"
 _HIGH_PRIORITY = "HIGH"
+# Never auto-file a class below this confidence (the partner design's hard rule, docs/parts/integration.md section 4).
+# ponytail: one fixed gate; tuned per client in a later phase (max of this and a threshold calibrated on client data).
+AUTO_FILE_MIN = 0.85
 # Stable prefixes of the diagnostics notes that say pages or frames were dropped or text was cut:
 # baseline/extract.py (multi-frame images) and cascade/runner.py (_page_notes).
 TRUNCATION_NOTE_PREFIXES = (
@@ -54,7 +57,7 @@ def routing_status(record: DocumentRecord) -> str:
     """Where a record goes next: failed, review or auto.
 
     failed: diagnostics carry errors. review: the class abstained (method
-    fallback, or confidence below the review priority's HIGH edge) or any field
+    fallback) or its confidence is below AUTO_FILE_MIN, or any field
     has HIGH review priority, the rule the workbook export uses, or a
     diagnostics note says pages or frames were dropped or text was cut
     (TRUNCATION_NOTE_PREFIXES). Else auto.
@@ -66,12 +69,12 @@ def routing_status(record: DocumentRecord) -> str:
         One of ROUTE_FAILED, ROUTE_REVIEW, ROUTE_AUTO.
     """
     # Imported here: the workbook package imports db, which imports this module.
-    from .workbook.exporter import PRIORITY_HIGH_BELOW, review_priority
+    from .workbook.exporter import review_priority
 
     if record.diagnostics.errors:
         return ROUTE_FAILED
     cls = record.classification
-    if cls.method == ClassifyMethod.FALLBACK or cls.confidence < PRIORITY_HIGH_BELOW:
+    if cls.method == ClassifyMethod.FALLBACK or cls.confidence < AUTO_FILE_MIN:
         return ROUTE_REVIEW
     if any(review_priority(m.model_dump(mode="json")) == _HIGH_PRIORITY for m in record.metadata):
         return ROUTE_REVIEW

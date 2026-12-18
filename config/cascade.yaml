@@ -50,7 +50,7 @@ render:
 # Starting points, not measured. Replaced by fitted calibration once there is
 # reviewed gold to fit on. Every report built on these must say so.
 confidence:
-  agree: 0.9
+  agree: 0.9  # also the class confidence when the model and the baseline classifier choose the same label
   grounded: 0.75
   ambiguous: 0.5
   vlm_class: 0.8

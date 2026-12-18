@@ -51,6 +51,7 @@ class ClassProvenance(TypedDict):
     label: str
     vlm_label: str
     disagrees: bool
+    baseline_agrees: bool
 
 
 class ValueProvenance(TypedDict):
@@ -115,15 +116,23 @@ def _unknown(cfg: Config) -> str:
 
 
 def decide_class(
-    rules: dict[str, float], answer: VLMAnswer, cfg: Config, tiers: ConfidenceTiers
+    rules: dict[str, float],
+    answer: VLMAnswer,
+    cfg: Config,
+    tiers: ConfidenceTiers,
+    baseline: Classification | None = None,
 ) -> tuple[Classification, ClassProvenance]:
     """Choose the class: a short circuit rule wins, otherwise the model's label.
+
+    The model's label gets tiers.agree when the baseline classifier chose the same
+    label without falling back, else tiers.vlm_class. The label never changes.
 
     Args:
         rules: Rule score per class.
         answer: The model's checked answer.
         cfg: The loaded config.
         tiers: Confidence tiers from cascade.yaml.
+        baseline: The baseline's classification for this document, if any.
 
     Returns:
         The classification and why it was chosen.
@@ -136,7 +145,11 @@ def decide_class(
         label, score = sorted(rules.items(), key=lambda kv: (-kv[1], kv[0]))[0]
         if score >= short_circuit:
             prov = ClassProvenance(
-                source="rule", label=label, vlm_label=answer.label, disagrees=answer.label not in (label, unknown)
+                source="rule",
+                label=label,
+                vlm_label=answer.label,
+                disagrees=answer.label not in (label, unknown),
+                baseline_agrees=False,
             )
             return (
                 Classification(
@@ -144,8 +157,16 @@ def decide_class(
                 ),
                 prov,
             )
-    confidence = 0.0 if answer.label == unknown else tiers.vlm_class
-    prov = ClassProvenance(source="vlm", label=answer.label, vlm_label=answer.label, disagrees=False)
+    agrees = (
+        baseline is not None
+        and baseline.method != ClassifyMethod.FALLBACK
+        and answer.label != unknown
+        and baseline.label == answer.label
+    )
+    confidence = tiers.agree if agrees else 0.0 if answer.label == unknown else tiers.vlm_class
+    prov = ClassProvenance(
+        source="vlm", label=answer.label, vlm_label=answer.label, disagrees=False, baseline_agrees=agrees
+    )
     return (
         Classification(label=answer.label, confidence=confidence, all_scores=all_scores, method=ClassifyMethod.VLM),
         prov,
@@ -407,6 +428,7 @@ def decide(
     baseline_meta: list[MetadataField],
     words: list[WordBox] | None = None,
     page_sizes: list[tuple[float, float]] | None = None,
+    baseline_class: Classification | None = None,
 ) -> Decision:
     """Decide the class, then the fields for that class.
 
@@ -420,11 +442,12 @@ def decide(
         baseline_meta: The baseline's fields for this document.
         words: Word boxes, for layout rules.
         page_sizes: Page sizes, for layout rules.
+        baseline_class: The baseline's classification, for the agreement confidence.
 
     Returns:
         The decision with its provenance.
     """
-    classification, class_prov = decide_class(rules, answer, cfg, tiers)
+    classification, class_prov = decide_class(rules, answer, cfg, tiers, baseline_class)
     metadata, field_prov = decide_fields(
         full, pages, cfg, tiers, classification.label, answer, baseline_meta, words, page_sizes
     )

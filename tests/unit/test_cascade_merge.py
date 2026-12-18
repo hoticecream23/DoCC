@@ -121,7 +121,13 @@ def test_a_short_circuit_rule_decides_the_class_over_the_model(cfg):
     d = _decide(cfg, {}, label="receipt", rules={"invoice": 0.95})
     c = d.classification
     assert (c.label, c.method, c.confidence) == ("invoice", ClassifyMethod.RULE, 0.95)
-    assert d.class_provenance == {"source": "rule", "label": "invoice", "vlm_label": "receipt", "disagrees": True}
+    assert d.class_provenance == {
+        "source": "rule",
+        "label": "invoice",
+        "vlm_label": "receipt",
+        "disagrees": True,
+        "baseline_agrees": False,
+    }
 
 
 def test_below_the_short_circuit_the_model_decides(cfg):
@@ -243,3 +249,37 @@ def test_an_empty_model_value_is_not_present(cfg):
     fields = {f["name"]: [] for f in cfg.field_defs}
     fields["total_amount"] = [""]
     assert "total_amount" not in parse_answer(json.dumps({"class": "invoice", "fields": fields}), cfg).fields
+
+
+def _base(label, method=ClassifyMethod.TFIDF_SVM):
+    from baseline.schema import Classification
+
+    return Classification(label=label, confidence=0.6, all_scores={label: 0.6}, method=method)
+
+
+def _decide_class(cfg, label, baseline, rules=None):
+    from cascade.merge import decide_class
+    from cascade.prompt import VLMAnswer
+
+    return decide_class(rules or {}, VLMAnswer(label=label, fields={}), cfg, _tiers(), baseline)
+
+
+def test_a_model_class_the_baseline_agrees_with_gets_the_agree_tier(cfg):
+    c, prov = _decide_class(cfg, "receipt", _base("receipt"))
+    assert (c.label, c.method, c.confidence) == ("receipt", ClassifyMethod.VLM, 0.9)
+    assert prov["baseline_agrees"] is True
+
+
+def test_a_model_class_the_baseline_disagrees_with_keeps_the_model_tier(cfg):
+    c, prov = _decide_class(cfg, "receipt", _base("invoice"))
+    assert (c.label, c.confidence, prov["baseline_agrees"]) == ("receipt", 0.8, False)
+
+
+def test_a_baseline_fallback_or_an_unknown_label_is_no_agreement(cfg):
+    assert _decide_class(cfg, "receipt", _base("receipt", ClassifyMethod.FALLBACK))[0].confidence == 0.8
+    assert _decide_class(cfg, "unknown", _base("unknown"))[0].confidence == 0.0
+
+
+def test_a_short_circuit_rule_ignores_the_baseline_agreement(cfg):
+    c, prov = _decide_class(cfg, "invoice", _base("invoice"), rules={"invoice": 0.95})
+    assert (c.label, c.method, c.confidence, prov["baseline_agrees"]) == ("invoice", ClassifyMethod.RULE, 0.95, False)

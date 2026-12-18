@@ -403,3 +403,19 @@ def test_with_workers_a_failure_and_a_fallback_leave_the_other_documents_as_a_se
     assert "invoice_native.pdf" in {p["filename"] for p in down} and all(p["fallback"] for p in down)
     assert "contract.txt" not in {p["filename"] for p in provs}
     assert any(not p["fallback"] for p in provs)  # the other documents still got the model's answer
+
+
+@pytest.mark.parametrize(("vlm_label", "confidence", "route"), [("invoice", 0.9, "auto"), ("receipt", 0.8, "review")])
+def test_a_model_class_agreeing_with_the_baseline_auto_files(
+    corpus, cfg, ccfg, monkeypatch, vlm_label, confidence, route
+):
+    from baseline.db_registry import routing_status
+    from cascade import runner
+
+    monkeypatch.setattr(runner, "rule_scores", lambda *a: {})  # no short circuit: the model decides the class
+    backend = FakeBackend(lambda text: {"class": vlm_label, "fields": {}})
+    r = runner.process_document(corpus / "invoice_native.pdf", cfg, ccfg, backend)
+    c = r.record.classification
+    assert (c.label, c.method, c.confidence) == (vlm_label, ClassifyMethod.VLM, confidence)
+    assert r.provenance["class"]["baseline_agrees"] is (vlm_label == "invoice")
+    assert routing_status(r.record) == route

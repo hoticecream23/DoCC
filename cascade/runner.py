@@ -310,7 +310,18 @@ def _decide(
     if plan is not None:
         pages = sent_text(pages, plan)
         full = build_canonical_text(pages)
-    d = decide(full, pages, cfg, ccfg.confidence, rules, answer, base.metadata, sidecar.words, sidecar.page_sizes)
+    d = decide(
+        full,
+        pages,
+        cfg,
+        ccfg.confidence,
+        rules,
+        answer,
+        base.metadata,
+        sidecar.words,
+        sidecar.page_sizes,
+        base.classification,
+    )
     unseen = mark_not_sent(d.field_provenance, base.text.full, base.text.pages, cfg) if plan and plan.truncated else []
     return d, unseen
 
