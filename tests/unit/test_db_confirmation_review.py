@@ -117,7 +117,9 @@ def test_a_class_below_the_auto_file_gate_routes_to_review(conf, route):
     [
         ((), db_registry.ROUTE_REVIEW),
         ((("invoice_number", True),), db_registry.ROUTE_REVIEW),
-        ((("invoice_number", True), ("total_amount", False)), db_registry.ROUTE_REVIEW),
+        # total_amount's fields.yaml strategies name no validator: present is enough. invoice_number's pattern has one.
+        ((("invoice_number", True), ("total_amount", False)), db_registry.ROUTE_AUTO),
+        ((("invoice_number", False), ("total_amount", True)), db_registry.ROUTE_REVIEW),
         ((("invoice_number", True), ("total_amount", True)), db_registry.ROUTE_AUTO),
     ],
 )
@@ -129,3 +131,9 @@ def test_an_invoice_without_validated_key_fields_routes_to_review(fields, route)
         for f, v in fields
     ]
     assert db_registry.routing_status(record.model_copy(update={"metadata": meta})) == route
+
+
+@pytest.mark.parametrize("label", ["salary_slip", "contract", "tax_form", "id_document", "invoice"])
+def test_a_document_with_no_field_never_auto_files(label):
+    record = _record(label=label, conf=0.96)
+    assert db_registry.routing_status(record.model_copy(update={"metadata": []})) == db_registry.ROUTE_REVIEW

@@ -43,7 +43,7 @@ from .prompt import VLMAnswer
 ACCOUNT_NUMBER_MIN_DIGITS = 9
 ACCOUNT_NUMBER_MAX_DIGITS = 18
 INVOICE_NUMBER_MAX_CHARS = 30
-# A short-circuit rule's class confidence when the model names another class: below the auto-file gate.
+# A short-circuit rule's class confidence when the model names another class or abstains: below the auto-file gate.
 DISAGREE_CAP = round(AUTO_FILE_MIN - 0.01, 2)
 
 
@@ -128,9 +128,9 @@ def decide_class(
     """Choose the class: a short circuit rule wins, otherwise the model's label.
 
     A rule's label is capped at DISAGREE_CAP, below AUTO_FILE_MIN, when the model
-    names another class. The model's label gets tiers.agree when the baseline classifier chose the same
-    label without falling back and at confidence AUTO_FILE_MIN or more, else
-    tiers.vlm_class. The label never changes.
+    names another class or abstains (unknown or empty). The model's label gets
+    tiers.agree when the baseline classifier chose the same label without
+    falling back and at confidence AUTO_FILE_MIN or more, else tiers.vlm_class. The label never changes.
 
     Args:
         rules: Rule score per class.
@@ -149,7 +149,7 @@ def decide_class(
         # Ties break on name so the output is stable, as in the baseline.
         label, score = sorted(rules.items(), key=lambda kv: (-kv[1], kv[0]))[0]
         if score >= short_circuit:
-            disagrees = answer.label not in (label, unknown)
+            disagrees = answer.label != label  # an abstaining model (unknown or empty) does not back the rule
             prov = ClassProvenance(
                 source="rule",
                 label=label,

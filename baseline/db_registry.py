@@ -12,6 +12,7 @@ value; nothing is overwritten.
 
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
 from collections import Counter
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .clientpack import ClientPack
+from .config import load_config_cached
 from .errors import PackRegistrationError
 from .logging_setup import get_logger
 from .schema import ClassifyMethod, DocumentRecord
@@ -43,6 +45,9 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "purchase_order": ("invoice_number",),
     "bank_statement": ("account_number",),
 }
+# The fields.yaml strategy behind each rule method; a key field found by a strategy with a validator must be validated.
+# Methods not listed (positional, the cascade's vlm values) have no validator of their own.
+_METHOD_STRATEGY = {"anchor": "anchor", "regex_format": "pattern", "regex_checksum": "pattern"}
 # Stable prefixes of the diagnostics notes that say pages or frames were dropped or text was cut:
 # baseline/extract.py (multi-frame images) and cascade/runner.py (_page_notes).
 TRUNCATION_NOTE_PREFIXES = (
@@ -62,12 +67,27 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+@functools.lru_cache(maxsize=1)
+def _validator_strategies() -> frozenset[tuple[str, str]]:
+    """(field, strategy) pairs whose fields.yaml strategy names a validator.
+
+    ponytail: reads the default config; pass the app's Config when a pack cabinet's key fields route.
+    """
+    return frozenset(
+        (f["name"], s)
+        for f in load_config_cached().field_defs
+        for s in ("anchor", "pattern")
+        if (f.get(s) or {}).get("validator")
+    )
+
+
 def routing_status(record: DocumentRecord) -> str:
     """Where a record goes next: failed, review or auto.
 
     failed: diagnostics carry errors. review: the class abstained (method
-    fallback) or its confidence is below AUTO_FILE_MIN, or a REQUIRED_FIELDS
-    field of its class is missing or not validated, or any field
+    fallback) or its confidence is below AUTO_FILE_MIN, or it has no field at
+    all, or a REQUIRED_FIELDS field of its class is missing, or was found by a
+    strategy with a validator and not validated, or any field
     has HIGH review priority, the rule the workbook export uses, or a
     diagnostics note says pages or frames were dropped or text was cut
     (TRUNCATION_NOTE_PREFIXES). Else auto.
@@ -86,8 +106,16 @@ def routing_status(record: DocumentRecord) -> str:
     cls = record.classification
     if cls.method == ClassifyMethod.FALLBACK or cls.confidence < AUTO_FILE_MIN:
         return ROUTE_REVIEW
-    validated = {m.field for m in record.metadata if m.validated}
-    if any(f not in validated for f in REQUIRED_FIELDS.get(cls.label, ())):
+    # A document with no field at all files on its class alone: never auto, for any class.
+    if not record.metadata:
+        return ROUTE_REVIEW
+    checked = _validator_strategies()
+    passed = {
+        m.field
+        for m in record.metadata
+        if m.validated or (m.field, _METHOD_STRATEGY.get(m.method.value)) not in checked
+    }
+    if any(f not in passed for f in REQUIRED_FIELDS.get(cls.label, ())):
         return ROUTE_REVIEW
     if any(review_priority(m.model_dump(mode="json")) == _HIGH_PRIORITY for m in record.metadata):
         return ROUTE_REVIEW

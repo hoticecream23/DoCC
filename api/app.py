@@ -245,25 +245,30 @@ class ApiState:
     _backend: list[Backend] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     db_lock: threading.Lock = field(default_factory=threading.Lock)
-    # doc_id -> field boxes, and job_id -> doc_id; both bounded by MAX_REMEMBERED, oldest out first.
+    # doc_id -> field boxes, job_id -> doc_id and job_id -> cabinet; each bounded by MAX_REMEMBERED, oldest out first.
     boxes: dict[str, dict[BoxKey, list[int] | None]] = field(default_factory=dict)
     job_docs: dict[str, str] = field(default_factory=dict)
+    job_cabinets: dict[str, str] = field(default_factory=dict)
     _seen_lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def remember(self, doc_id: str, boxes: dict[BoxKey, list[int] | None] | None = None, job_id: str = "") -> None:
+    def remember(
+        self, doc_id: str, boxes: dict[BoxKey, list[int] | None] | None = None, job_id: str = "", cabinet: str = ""
+    ) -> None:
         """Keep a document's field boxes, or the job that makes it, for the status route.
 
         Args:
             doc_id: The document.
             boxes: From dcs.field_boxes; merged into what is kept.
             job_id: The job producing the document; empty for none.
+            cabinet: The cabinet that job writes into.
         """
         with self._seen_lock:
             if boxes is not None:
                 self.boxes[doc_id] = {**self.boxes.pop(doc_id, {}), **boxes}
             if job_id:
                 self.job_docs[job_id] = doc_id
-            for kept in (self.boxes, self.job_docs):
+                self.job_cabinets[job_id] = cabinet
+            for kept in (self.boxes, self.job_docs, self.job_cabinets):
                 while len(kept) > MAX_REMEMBERED:
                     kept.pop(next(iter(kept)))
 
@@ -484,7 +489,7 @@ def _routes(api: ApiState) -> APIRouter:
         except BaseException:  # the job never started, so the upload is this route's to remove
             _discard(path)
             raise
-        api.remember(doc_id, job_id=job_id)
+        api.remember(doc_id, job_id=job_id, cabinet=cabinet)
         return {"doc_id": doc_id, "job_id": job_id, "status": "IN_PROGRESS", "progress": dcs.PROGRESS_QUEUED}
 
     router.include_router(_read_routes(api))
@@ -515,7 +520,9 @@ def _read_routes(api: ApiState) -> APIRouter:
                 stored, record = _stored(api, ref, cabinet_id, db.get_document) if api.conn else (False, None)
                 if stored:
                     return _record_status(api, ref, record, found, view)
-        if found is None or (cabinet_id is not None and found.result and found.result.cabinet_id != cabinet_id):
+        # A job not yet done has no record: its cabinet is the one this process remembered (none after a restart).
+        owner = found.result.cabinet_id if found and found.result else found and api.job_cabinets.get(found.job_id)
+        if found is None or (cabinet_id is not None and owner != cabinet_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown job_id or doc_id")
         return _job_status(api, found, view)
 

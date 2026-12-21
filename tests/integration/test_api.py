@@ -442,6 +442,28 @@ def test_status_takes_the_cabinet_scope_of_the_document_routes(client, corpus):
         assert client.get(f"{V1}/documents/status/{ref}", params={"cabinet_id": "alpha"}).status_code == 200
 
 
+def test_status_of_a_running_job_takes_the_cabinet_scope(client, corpus, monkeypatch):
+    real, entered, release = api_app.process_document, threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.set()
+        release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(api_app, "process_document", slow)
+    job = _in_cabinet(
+        client, "process_async", (corpus / "invoice_native.pdf").read_bytes(), "alpha", "CURRENT_DESIGNED"
+    )
+    assert entered.wait(10)
+    try:
+        for ref in (job["doc_id"], job["job_id"]):
+            assert client.get(f"{V1}/documents/status/{ref}", params={"cabinet_id": "beta"}).status_code == 404
+            assert client.get(f"{V1}/documents/status/{ref}", params={"cabinet_id": "alpha"}).status_code == 200
+    finally:
+        release.set()
+    assert _poll_status(client, job["job_id"])["status"] == "COMPLETED"
+
+
 def test_hybrid_async_records_the_requested_mode(cfg, corpus, tmp_path, monkeypatch):
     from vlm_stub import chat, serve
 

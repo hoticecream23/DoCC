@@ -136,6 +136,16 @@ def test_a_short_circuit_rule_decides_the_class_over_the_model(cfg):
     }
 
 
+@pytest.mark.parametrize("vlm_label", ["unknown", ""])
+def test_a_model_that_abstains_caps_the_short_circuit_rule(cfg, vlm_label):
+    from cascade.merge import DISAGREE_CAP
+
+    d = _decide(cfg, {}, label=vlm_label, rules={"contract": 0.92})
+    c = d.classification
+    assert (c.label, c.method, c.confidence, _route(c)) == ("contract", ClassifyMethod.RULE, DISAGREE_CAP, "review")
+    assert d.class_provenance["disagrees"] is True
+
+
 def test_below_the_short_circuit_the_model_decides(cfg):
     d = _decide(cfg, {}, label="receipt", rules={"invoice": 0.6})
     c = d.classification
