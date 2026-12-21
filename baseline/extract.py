@@ -335,6 +335,8 @@ def _add_native_page(
     res: ExtractionResult, page: Any, native: str, pno: int, po: _PdfOpts, size: tuple[float, float]
 ) -> None:
     """Keep a page's text layer, or the OCR rescue of it when the layer looks substituted."""
+    import fitz
+
     # The text layer may itself be somebody else's bad OCR. When it scores as
     # substituted, re-read the page properly and keep whichever reading is
     # cleaner. See textquality.py.
@@ -356,15 +358,18 @@ def _add_native_page(
         return
     with PYMUPDF_LOCK:
         raw = sorted(page.get_text("words"), key=lambda w: (w[5], w[6], w[7]))
+        # Words come in unrotated page space; page_sizes and OCR boxes are the page as displayed.
+        turn = page.rotation_matrix if page.rotation else None
     for w, off in zip(raw, _map_words_to_offsets(native, raw), strict=True):
+        x0, y0, x1, y1 = w[:4] if turn is None else fitz.Rect(w[:4]) * turn
         res.words.append(
             WordBox(
                 page=pno,
                 text=w[4],
-                x0=float(w[0]),
-                y0=float(w[1]),
-                x1=float(w[2]),
-                y1=float(w[3]),
+                x0=float(x0),
+                y0=float(y0),
+                x1=float(x1),
+                y1=float(y1),
                 conf=po.native_conf,
                 char_start=off[0] if off[0] >= 0 else None,
                 char_end=off[1] if off[1] >= 0 else None,

@@ -104,6 +104,7 @@ CABINET_ID_ERROR = f"cabinet_id must be 1-{CABINET_ID_MAX_CHARS} lower-case lett
 DEFAULT_PAGE_LIMIT = 50
 ROUTING_PATTERN = "^(auto|review|failed)$"
 MAX_PAGE_LIMIT = 500
+ACTIVE_JOB_STATES = ("queued", "running")  # a doc_id's status shows such a job before its stored record
 LIST_COLUMNS = ("doc_id", "cabinet_id", "doc_type", "confidence", "filename", "updated_at", "routing_status", "case_id")
 API_ACTOR = "api"
 MAX_FILENAME_CHARS = 255
@@ -501,27 +502,22 @@ def _read_routes(api: ApiState) -> APIRouter:
         return found
 
     @router.get("/documents/status/{ref}", response_model=DcsStatus)
-    def document_status(ref: str, view: ViewQuery = VIEW_DCS) -> DcsStatus:
-        """A job_id or a doc_id: its job if one is known, else the stored record as COMPLETED."""
+    def document_status(ref: str, view: ViewQuery = VIEW_DCS, cabinet_id: str | None = None) -> DcsStatus:
+        """A job_id: its job. A doc_id: its job while queued or running, else the stored record, else its job.
+
+        With cabinet_id, a document or job result held by another cabinet is 404, as on the other document routes.
+        """
         found = api.runner.get(ref)
-        if found is None and (job_id := api.latest_job(ref)) is not None:
-            found = api.runner.get(job_id)
-        if found is not None:
-            return _job_status(api, found, view)
-        stored, record = (
-            api.read(lambda conn: (db.document_cabinet(conn, ref) is not None, db.get_document(conn, ref)))
-            if api.conn is not None
-            else (False, None)
-        )
-        if not stored:
+        if found is None:
+            job_id = api.latest_job(ref)
+            found = api.runner.get(job_id) if job_id else None
+            if found is None or found.state not in ACTIVE_JOB_STATES:
+                stored, record = _stored(api, ref, cabinet_id, db.get_document) if api.conn else (False, None)
+                if stored:
+                    return _record_status(api, ref, record, found, view)
+        if found is None or (cabinet_id is not None and found.result and found.result.cabinet_id != cabinet_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown job_id or doc_id")
-        if record is None:  # stored, but its record_json no longer parses
-            raise HTTPException(HTTP_UNREADABLE, UNREADABLE_RECORD_ERROR)
-        shown = api.shown(_named(record, record.filename), view)
-        progress, stage = dcs.PROGRESS_DONE, dcs.STAGE_DONE
-        return DcsStatus(
-            doc_id=ref, job_id=None, status="COMPLETED", progress=progress, current_stage=stage, result=shown
-        )
+        return _job_status(api, found, view)
 
     @router.get("/documents/{doc_id}/ocr_text")
     def ocr_text(doc_id: str, cabinet_id: str | None = None) -> dict[str, str]:
@@ -615,10 +611,24 @@ def _job_status(api: ApiState, job: Job, view: str) -> DcsStatus:
     )
 
 
-def _of_document(
+def _record_status(api: ApiState, doc_id: str, record: DocumentRecord | None, job: Job | None, view: str) -> DcsStatus:
+    """A stored record as COMPLETED, with the job that wrote it when that job is done."""
+    if record is None:  # stored, but its record_json no longer parses
+        raise HTTPException(HTTP_UNREADABLE, UNREADABLE_RECORD_ERROR)
+    return DcsStatus(
+        doc_id=doc_id,
+        job_id=job.job_id if job is not None and job.state == "done" else None,
+        status="COMPLETED",
+        progress=dcs.PROGRESS_DONE,
+        current_stage=dcs.STAGE_DONE,
+        result=api.shown(_named(record, record.filename), view),
+    )
+
+
+def _stored(
     api: ApiState, doc_id: str, cabinet_id: str | None, fn: Callable[[sqlite3.Connection, str], Any]
-) -> Any:
-    """fn(conn, doc_id) for a stored document; 404 when it is unknown or held by a cabinet other than cabinet_id."""
+) -> tuple[bool, Any]:
+    """(True, fn(conn, doc_id)) for a stored document; (False, None) when unknown or held by another cabinet."""
 
     def read(conn: sqlite3.Connection) -> tuple[bool, Any]:
         stored = db.document_cabinet(conn, doc_id)
@@ -626,7 +636,15 @@ def _of_document(
             return False, None
         return True, fn(conn, doc_id)
 
-    found, value = api.read(read)
+    found: tuple[bool, Any] = api.read(read)
+    return found
+
+
+def _of_document(
+    api: ApiState, doc_id: str, cabinet_id: str | None, fn: Callable[[sqlite3.Connection, str], Any]
+) -> Any:
+    """fn(conn, doc_id) for a stored document; 404 when it is unknown or held by a cabinet other than cabinet_id."""
+    found, value = _stored(api, doc_id, cabinet_id, fn)
     if not found:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown doc_id")
     return value

@@ -405,8 +405,10 @@ def test_with_workers_a_failure_and_a_fallback_leave_the_other_documents_as_a_se
     assert any(not p["fallback"] for p in provs)  # the other documents still got the model's answer
 
 
-@pytest.mark.parametrize(("vlm_label", "confidence", "route"), [("invoice", 0.9, "auto"), ("receipt", 0.8, "review")])
-def test_a_model_class_agreeing_with_the_baseline_auto_files(
+# The agreeing invoice passes the class gate, but the empty answer drops its key fields
+# (invoice_number, total_amount), so it stays in review; before the key field rule it auto-filed.
+@pytest.mark.parametrize(("vlm_label", "confidence", "route"), [("invoice", 0.9, "review"), ("receipt", 0.8, "review")])
+def test_a_model_class_agreeing_with_the_baseline_gets_the_agree_tier(
     corpus, cfg, ccfg, monkeypatch, vlm_label, confidence, route
 ):
     from baseline.db_registry import routing_status
@@ -419,3 +421,4 @@ def test_a_model_class_agreeing_with_the_baseline_auto_files(
     assert (c.label, c.method, c.confidence) == (vlm_label, ClassifyMethod.VLM, confidence)
     assert r.provenance["class"]["baseline_agrees"] is (vlm_label == "invoice")
     assert routing_status(r.record) == route
+    assert {m.field for m in r.record.metadata}.isdisjoint({"invoice_number", "total_amount"})

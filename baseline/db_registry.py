@@ -34,6 +34,15 @@ _HIGH_PRIORITY = "HIGH"
 # Never auto-file a class below this confidence (the partner design's hard rule, docs/parts/integration.md section 4).
 # ponytail: one fixed gate; tuned per client in a later phase (max of this and a threshold calibrated on client data).
 AUTO_FILE_MIN = 0.85
+# Key fields per class (integration.md section 4): missing, or with no validated value, keeps a document of the
+# class out of auto-filing. purchase_order's number is the invoice_number field ("...or order reference number").
+# ponytail: fixed for the config classes; read a client pack's key/required roles when pack cabinets route.
+REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    "invoice": ("invoice_number", "total_amount"),
+    "receipt": ("total_amount",),
+    "purchase_order": ("invoice_number",),
+    "bank_statement": ("account_number",),
+}
 # Stable prefixes of the diagnostics notes that say pages or frames were dropped or text was cut:
 # baseline/extract.py (multi-frame images) and cascade/runner.py (_page_notes).
 TRUNCATION_NOTE_PREFIXES = (
@@ -57,7 +66,8 @@ def routing_status(record: DocumentRecord) -> str:
     """Where a record goes next: failed, review or auto.
 
     failed: diagnostics carry errors. review: the class abstained (method
-    fallback) or its confidence is below AUTO_FILE_MIN, or any field
+    fallback) or its confidence is below AUTO_FILE_MIN, or a REQUIRED_FIELDS
+    field of its class is missing or not validated, or any field
     has HIGH review priority, the rule the workbook export uses, or a
     diagnostics note says pages or frames were dropped or text was cut
     (TRUNCATION_NOTE_PREFIXES). Else auto.
@@ -75,6 +85,9 @@ def routing_status(record: DocumentRecord) -> str:
         return ROUTE_FAILED
     cls = record.classification
     if cls.method == ClassifyMethod.FALLBACK or cls.confidence < AUTO_FILE_MIN:
+        return ROUTE_REVIEW
+    validated = {m.field for m in record.metadata if m.validated}
+    if any(f not in validated for f in REQUIRED_FIELDS.get(cls.label, ())):
         return ROUTE_REVIEW
     if any(review_priority(m.model_dump(mode="json")) == _HIGH_PRIORITY for m in record.metadata):
         return ROUTE_REVIEW

@@ -63,3 +63,24 @@ def test_no_box_is_guessed(side):
 def test_box_is_clamped_to_the_grid():
     side = BBoxSidecar(doc_id="d", page_sizes=[(100.0, 100.0)], words=[_word(0, 0, 5, -5, -5, 120, 120)])
     assert field_boxes(_Rec(_field(0, 0, 5)), side)[(0, 0, 5)] == [0, 0, 1000, 1000]
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_boxes_on_a_rotated_native_page_are_where_the_page_shows_them(corpus, cfg, tmp_path, rotation):
+    import fitz
+
+    from baseline.pipeline import process_document
+
+    path = tmp_path / f"rot{rotation}.pdf"
+    with fitz.open(corpus / "invoice_native.pdf") as src, fitz.open() as doc:
+        doc.insert_pdf(src)
+        doc[0].set_rotation(rotation)
+        doc.save(path)
+    record, sidecar = process_document(path, cfg)
+    m = next(m for m in record.metadata if m.field == "gstin")
+    with fitz.open(path) as doc:
+        page = doc[0]
+        hit = page.search_for(m.value)[0] * page.rotation_matrix  # the value as the page is displayed
+        w, h = page.rect.width, page.rect.height
+    truth = [hit.x0 / w * 1000, hit.y0 / h * 1000, hit.x1 / w * 1000, hit.y1 / h * 1000]
+    assert field_boxes(record, sidecar)[(m.page, m.char_start, m.char_end)] == pytest.approx(truth, abs=2)

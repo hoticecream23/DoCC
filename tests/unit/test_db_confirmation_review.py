@@ -6,6 +6,7 @@ import pytest
 from test_db_registry import A, _record
 
 from baseline import db, db_registry
+from baseline.schema import MetadataMethod
 
 FIELD = "bill no"
 SOURCE = "wb.xlsx#Metadata"
@@ -106,3 +107,25 @@ def test_an_unrelated_note_keeps_the_record_auto():
 @pytest.mark.parametrize(("conf", "route"), [(0.84, db_registry.ROUTE_REVIEW), (0.85, db_registry.ROUTE_AUTO)])
 def test_a_class_below_the_auto_file_gate_routes_to_review(conf, route):
     assert db_registry.routing_status(_record(conf=conf)) == route
+
+
+# 4. A class's key field missing or not validated keeps the document out of auto-filing.
+
+
+@pytest.mark.parametrize(
+    ("fields", "route"),
+    [
+        ((), db_registry.ROUTE_REVIEW),
+        ((("invoice_number", True),), db_registry.ROUTE_REVIEW),
+        ((("invoice_number", True), ("total_amount", False)), db_registry.ROUTE_REVIEW),
+        ((("invoice_number", True), ("total_amount", True)), db_registry.ROUTE_AUTO),
+    ],
+)
+def test_an_invoice_without_validated_key_fields_routes_to_review(fields, route):
+    record = _record(label="invoice")
+    # regex_format: an unvalidated value is not HIGH review priority, so only the key field rule can catch it.
+    meta = [
+        record.metadata[0].model_copy(update={"field": f, "validated": v, "method": MetadataMethod.REGEX_FORMAT})
+        for f, v in fields
+    ]
+    assert db_registry.routing_status(record.model_copy(update={"metadata": meta})) == route

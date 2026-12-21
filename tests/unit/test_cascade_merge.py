@@ -120,9 +120,13 @@ def test_a_field_out_of_scope_for_the_decided_class_is_not_emitted(cfg):
 
 
 def test_a_short_circuit_rule_decides_the_class_over_the_model(cfg):
+    from cascade.merge import DISAGREE_CAP
+
     d = _decide(cfg, {}, label="receipt", rules={"invoice": 0.95})
     c = d.classification
-    assert (c.label, c.method, c.confidence) == ("invoice", ClassifyMethod.RULE, 0.95)
+    # The model names another class: the rule's label stays, its confidence drops below the auto-file gate.
+    assert (c.label, c.method, c.confidence) == ("invoice", ClassifyMethod.RULE, DISAGREE_CAP)
+    assert _route(c) == "review"
     assert d.class_provenance == {
         "source": "rule",
         "label": "invoice",
@@ -299,7 +303,8 @@ def test_a_weak_baseline_with_the_same_label_is_no_agreement(cfg, method, confid
 
 
 def test_a_strong_baseline_with_the_same_label_files_automatically(cfg):
-    c, prov = _decide_class(cfg, "receipt", _base("receipt", confidence=0.85))
+    # contract declares no key fields, so the class confidence alone decides the route.
+    c, prov = _decide_class(cfg, "contract", _base("contract", confidence=0.85))
     assert (c.confidence, prov["baseline_agrees"], _route(c)) == (0.9, True, "auto")
 
 

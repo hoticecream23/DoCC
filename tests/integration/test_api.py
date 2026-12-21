@@ -419,6 +419,29 @@ def test_status_after_a_restart_reads_the_job_and_the_store(cfg, corpus, tmp_pat
     assert by_doc["result"]["doc_id"] == accepted["doc_id"] and unknown.status_code == 404
 
 
+def _in_cabinet(client, route, data, cabinet, mode=None):
+    form = {"cabinet_id": cabinet, **({"classification_mode": mode} if mode else {})}
+    return client.post(f"{V1}/documents/{route}", files={"file": ("invoice_native.pdf", data)}, data=form).json()
+
+
+def test_a_failed_job_does_not_hide_the_stored_document(client, corpus):
+    pdf = (corpus / "invoice_native.pdf").read_bytes()
+    doc_id = _in_cabinet(client, "process", pdf, "alpha")["doc_id"]
+    job = _in_cabinet(client, "process_async", pdf, "beta", "CURRENT_DESIGNED")  # same file, other cabinet: fails
+    assert _poll_status(client, job["job_id"])["status"] == "FAILED"
+    by_doc = client.get(f"{V1}/documents/status/{doc_id}").json()
+    assert by_doc["status"] == "COMPLETED" and by_doc["job_id"] is None and by_doc["result"]["doc_id"] == doc_id
+
+
+def test_status_takes_the_cabinet_scope_of_the_document_routes(client, corpus):
+    pdf = (corpus / "invoice_native.pdf").read_bytes()
+    job = _in_cabinet(client, "process_async", pdf, "alpha", "CURRENT_DESIGNED")
+    assert _poll_status(client, job["job_id"])["status"] == "COMPLETED"
+    for ref in (job["doc_id"], job["job_id"]):
+        assert client.get(f"{V1}/documents/status/{ref}", params={"cabinet_id": "beta"}).status_code == 404
+        assert client.get(f"{V1}/documents/status/{ref}", params={"cabinet_id": "alpha"}).status_code == 200
+
+
 def test_hybrid_async_records_the_requested_mode(cfg, corpus, tmp_path, monkeypatch):
     from vlm_stub import chat, serve
 

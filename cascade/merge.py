@@ -43,6 +43,8 @@ from .prompt import VLMAnswer
 ACCOUNT_NUMBER_MIN_DIGITS = 9
 ACCOUNT_NUMBER_MAX_DIGITS = 18
 INVOICE_NUMBER_MAX_CHARS = 30
+# A short-circuit rule's class confidence when the model names another class: below the auto-file gate.
+DISAGREE_CAP = round(AUTO_FILE_MIN - 0.01, 2)
 
 
 class ClassProvenance(TypedDict):
@@ -125,7 +127,8 @@ def decide_class(
 ) -> tuple[Classification, ClassProvenance]:
     """Choose the class: a short circuit rule wins, otherwise the model's label.
 
-    The model's label gets tiers.agree when the baseline classifier chose the same
+    A rule's label is capped at DISAGREE_CAP, below AUTO_FILE_MIN, when the model
+    names another class. The model's label gets tiers.agree when the baseline classifier chose the same
     label without falling back and at confidence AUTO_FILE_MIN or more, else
     tiers.vlm_class. The label never changes.
 
@@ -146,17 +149,18 @@ def decide_class(
         # Ties break on name so the output is stable, as in the baseline.
         label, score = sorted(rules.items(), key=lambda kv: (-kv[1], kv[0]))[0]
         if score >= short_circuit:
+            disagrees = answer.label not in (label, unknown)
             prov = ClassProvenance(
                 source="rule",
                 label=label,
                 vlm_label=answer.label,
-                disagrees=answer.label not in (label, unknown),
+                disagrees=disagrees,
                 baseline_agrees=False,
             )
+            # The model naming another class keeps the rule's label but not its auto-file confidence.
+            confidence = min(round(score, 4), DISAGREE_CAP) if disagrees else round(score, 4)
             return (
-                Classification(
-                    label=label, confidence=round(score, 4), all_scores=all_scores, method=ClassifyMethod.RULE
-                ),
+                Classification(label=label, confidence=confidence, all_scores=all_scores, method=ClassifyMethod.RULE),
                 prov,
             )
     agrees = (
