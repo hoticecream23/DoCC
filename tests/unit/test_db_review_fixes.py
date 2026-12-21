@@ -6,7 +6,7 @@ import threading
 from contextlib import closing
 
 import pytest
-from test_db_registry import A, B, _old_store, _pack, _record
+from test_db_registry import A, B, _auto_record, _old_store, _pack, _record
 
 from baseline import db, db_registry, packmode
 from baseline import pipeline as pipeline_mod
@@ -104,7 +104,7 @@ def test_import_counts_a_repeated_doc_id_once_and_reports_the_duplicate(conn, tm
 
 
 def test_an_upgraded_store_backfills_routing_status_from_the_record(tmp_path):
-    path = _old_store(tmp_path / "old.sqlite", _record())
+    path = _old_store(tmp_path / "old.sqlite", _auto_record())
     with closing(db.connect(path)) as c:
         assert [r["doc_id"] for r in db.list_documents(c, routing_status="auto")] == [A]
 

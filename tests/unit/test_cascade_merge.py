@@ -312,10 +312,10 @@ def test_a_weak_baseline_with_the_same_label_is_no_agreement(cfg, method, confid
     assert (c.confidence, prov["baseline_agrees"], _route(c)) == (0.8, False, "review")
 
 
-def test_a_strong_baseline_with_the_same_label_files_automatically(cfg):
-    # contract declares no key fields, so the class confidence alone decides the route.
+def test_a_strong_baseline_with_the_same_label_gets_the_agree_tier(cfg):
+    # contract declares no key fields, so it still routes to review; the agreement only lifts the confidence.
     c, prov = _decide_class(cfg, "contract", _base("contract", confidence=0.85))
-    assert (c.confidence, prov["baseline_agrees"], _route(c)) == (0.9, True, "auto")
+    assert (c.confidence, prov["baseline_agrees"], _route(c)) == (0.9, True, "review")
 
 
 def test_a_short_circuit_rule_ignores_the_baseline_agreement(cfg):

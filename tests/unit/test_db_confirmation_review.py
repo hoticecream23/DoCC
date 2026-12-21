@@ -3,7 +3,7 @@
 from contextlib import closing
 
 import pytest
-from test_db_registry import A, _record
+from test_db_registry import A, _auto_record, _record
 
 from baseline import db, db_registry
 from baseline.schema import MetadataMethod
@@ -78,13 +78,13 @@ def test_a_correction_from_a_value_never_stored_is_appended(conn):
 # 2. A document with dropped pages or cut text goes to review.
 
 
-def test_a_record_without_notes_routes_auto():
-    assert db_registry.routing_status(_record()) == db_registry.ROUTE_AUTO
+def test_a_record_without_notes_routes_auto_record():
+    assert db_registry.routing_status(_auto_record()) == db_registry.ROUTE_AUTO
 
 
 @pytest.mark.parametrize("note", TRUNCATION_NOTES)
 def test_a_truncation_note_routes_the_record_to_review(note):
-    record = _record()
+    record = _auto_record()
     record.diagnostics.notes.append(note)
     assert db_registry.routing_status(record) == db_registry.ROUTE_REVIEW
 
@@ -95,8 +95,8 @@ def test_every_truncation_prefix_is_covered_by_a_test_note():
     )
 
 
-def test_an_unrelated_note_keeps_the_record_auto():
-    record = _record()
+def test_an_unrelated_note_keeps_the_record_auto_record():
+    record = _auto_record()
     record.diagnostics.notes.append("cascade: total value is only in text not sent but read anyway")
     assert db_registry.routing_status(record) == db_registry.ROUTE_AUTO
 
@@ -106,7 +106,7 @@ def test_an_unrelated_note_keeps_the_record_auto():
 
 @pytest.mark.parametrize(("conf", "route"), [(0.84, db_registry.ROUTE_REVIEW), (0.85, db_registry.ROUTE_AUTO)])
 def test_a_class_below_the_auto_file_gate_routes_to_review(conf, route):
-    assert db_registry.routing_status(_record(conf=conf)) == route
+    assert db_registry.routing_status(_auto_record(conf=conf)) == route
 
 
 # 4. A class's key field missing or not validated keeps the document out of auto-filing.
@@ -137,3 +137,11 @@ def test_an_invoice_without_validated_key_fields_routes_to_review(fields, route)
 def test_a_document_with_no_field_never_auto_files(label):
     record = _record(label=label, conf=0.96)
     assert db_registry.routing_status(record.model_copy(update={"metadata": []})) == db_registry.ROUTE_REVIEW
+
+
+@pytest.mark.parametrize("label", ["salary_slip", "contract", "tax_form", "id_document"])
+def test_one_stray_validated_field_never_auto_files_a_class_without_key_fields(label):
+    # A note with a phone number or an ID found the class by one phrase; only declared key fields can auto-file.
+    record = _record(label=label, conf=0.96)
+    stray = record.metadata[0].model_copy(update={"field": "phone", "validated": True})
+    assert db_registry.routing_status(record.model_copy(update={"metadata": [stray]})) == db_registry.ROUTE_REVIEW

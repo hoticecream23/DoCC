@@ -85,8 +85,9 @@ def routing_status(record: DocumentRecord) -> str:
     """Where a record goes next: failed, review or auto.
 
     failed: diagnostics carry errors. review: the class abstained (method
-    fallback) or its confidence is below AUTO_FILE_MIN, or it has no field at
-    all, or a REQUIRED_FIELDS field of its class is missing, or was found by a
+    fallback) or its confidence is below AUTO_FILE_MIN, or its class has no
+    REQUIRED_FIELDS entry, or it has no field at all, or a REQUIRED_FIELDS
+    field of its class is missing, or was found by a
     strategy with a validator and not validated, or any field
     has HIGH review priority, the rule the workbook export uses, or a
     diagnostics note says pages or frames were dropped or text was cut
@@ -106,8 +107,9 @@ def routing_status(record: DocumentRecord) -> str:
     cls = record.classification
     if cls.method == ClassifyMethod.FALLBACK or cls.confidence < AUTO_FILE_MIN:
         return ROUTE_REVIEW
-    # A document with no field at all files on its class alone: never auto, for any class.
-    if not record.metadata:
+    # A class with no declared key fields, or a document with no field at all, files on its class alone: never
+    # auto. One stray field (a phone number, an ID) would otherwise auto-file a note.
+    if cls.label not in REQUIRED_FIELDS or not record.metadata:
         return ROUTE_REVIEW
     checked = _validator_strategies()
     passed = {

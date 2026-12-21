@@ -61,6 +61,13 @@ def _record(
     )
 
 
+def _auto_record(**kw):
+    """A record that passes every routing rule: a class with key fields, its key field present and validated."""
+    record = _record(label="bank_statement", **kw)
+    key = record.metadata[0].model_copy(update={"field": "account_number"})
+    return record.model_copy(update={"metadata": [key]})
+
+
 def _pack(classes=("Supplier Bill", "other")):
     fields = {
         "Supplier Bill": [
@@ -214,7 +221,7 @@ def test_an_abstention_routes_to_review(conn):
 
 
 def test_a_confident_validated_record_routes_to_auto(conn):
-    db.upsert_document(conn, _record())
+    db.upsert_document(conn, _auto_record())
     assert db.list_documents(conn)[0]["routing_status"] == "auto"
 
 
