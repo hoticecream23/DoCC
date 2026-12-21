@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 
 import pytest
-from test_db_registry import A, _old_store, _record
+from test_db_registry import A, B, _old_store, _record
 
 from baseline import db, db_migrate, db_registry
 from baseline.errors import DocumentInOtherCabinet
@@ -174,6 +174,21 @@ def test_a_failed_route_given_to_an_unreadable_record_before_v3_becomes_review(c
         conn.execute("DELETE FROM schema_migrations WHERE version = 3")
     assert db_migrate.migrate(conn) == [3]
     assert db.list_documents(conn)[0]["routing_status"] == "review"
+
+
+def test_an_auto_route_below_the_gate_stored_before_v4_becomes_review_and_stays(conn):
+    db.upsert_document(conn, _record(conf=0.8))
+    db.upsert_document(conn, _record(doc_id=B))
+    with conn:
+        conn.execute("UPDATE documents SET routing_status = 'auto'")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 4")
+    assert db_migrate.migrate(conn) == [4]
+    routes = {r["doc_id"]: r["routing_status"] for r in db.list_documents(conn)}
+    assert routes == {A: "review", B: "auto"}
+    with conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version = 4")
+    assert db_migrate.migrate(conn) == [4]
+    assert {r["doc_id"]: r["routing_status"] for r in db.list_documents(conn)} == routes
 
 
 def test_get_document_of_an_unparseable_row_is_none_and_logs_the_doc_id_only(conn, caplog):

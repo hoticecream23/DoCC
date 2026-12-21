@@ -18,6 +18,7 @@ from baseline import db, db_registry  # noqa: E402
 from baseline.errors import ConfigError, DoccError  # noqa: E402
 
 DATA = b"Invoice No: 123"
+FULL = "process?view=full"  # the full DocumentRecord, not the default DCS view
 GARBAGE = {"bad.pdf": b"%PDF-1.4 garbage", "bad.docx": b"garbage", "bad.png": b"garbage"}
 
 
@@ -43,8 +44,8 @@ def _api_log(caplog):
 
 @pytest.mark.parametrize("name", sorted(GARBAGE))
 def test_a_garbage_upload_shows_no_server_path_in_the_response(client, tmp_path, name):
-    r = _upload(client, "process", name, GARBAGE[name])
-    assert r.json()["diagnostics"]["errors"] and not _leaks(r.text, tmp_path)
+    full, shown = (_upload(client, route, name, GARBAGE[name]) for route in (FULL, "process"))
+    assert full.json()["diagnostics"]["errors"] and not _leaks(full.text, tmp_path) and not _leaks(shown.text, tmp_path)
 
 
 @pytest.mark.parametrize("name", sorted(GARBAGE))
@@ -57,7 +58,7 @@ def test_a_garbage_upload_stores_no_server_path(client, tmp_path, name):
 
 @pytest.mark.parametrize("name", sorted(GARBAGE))
 def test_a_garbage_upload_names_the_client_file_in_its_errors(client, name):
-    assert name in _upload(client, "process", name, GARBAGE[name]).json()["diagnostics"]["errors"][0]
+    assert name in _upload(client, FULL, name, GARBAGE[name]).json()["diagnostics"]["errors"][0]
 
 
 def test_an_api_log_line_about_an_upload_shows_the_client_name_not_the_path(client, tmp_path, monkeypatch, caplog):
@@ -100,7 +101,7 @@ def test_an_upload_name_left_empty_falls_back_to_upload_and_its_extension():
 
 
 def test_the_stored_name_carries_no_format_character(client):
-    assert _upload(client, "process", "in\u202evoice.txt", DATA).json()["filename"] == "invoice.txt"
+    assert _upload(client, FULL, "in\u202evoice.txt", DATA).json()["filename"] == "invoice.txt"
 
 
 # 5. A refused upload leaves no cabinet or run of the refusing cabinet.
@@ -121,8 +122,9 @@ def test_an_unreadable_stored_record_is_422(client, tmp_path):
     doc_id = _upload(client, "process", "x.txt", DATA).json()["doc_id"]
     with closing(sqlite3.connect(tmp_path / "docc.sqlite")) as conn, conn:
         conn.execute("UPDATE documents SET record_json = '{broken'")
-    r = client.get(f"{V1}/documents/{doc_id}")
-    assert (r.status_code, r.json()["detail"]) == (422, api_app.UNREADABLE_RECORD_ERROR)
+    for route in (doc_id, f"status/{doc_id}"):
+        r = client.get(f"{V1}/documents/{route}")
+        assert (r.status_code, r.json()["detail"]) == (422, api_app.UNREADABLE_RECORD_ERROR)
 
 
 # 8. One API process per store.
@@ -163,5 +165,5 @@ def test_a_cabinet_id_that_is_not_a_slug_is_400(client, cabinet):
 
 
 def test_a_pack_style_slug_is_a_valid_cabinet_id(client):
-    r = client.post(f"{V1}/documents/process", files={"file": ("x.txt", DATA)}, data={"cabinet_id": "acme_ltd_2"})
+    r = client.post(f"{V1}/documents/{FULL}", files={"file": ("x.txt", DATA)}, data={"cabinet_id": "acme_ltd_2"})
     assert r.json()["cabinet_id"] == "acme_ltd_2"

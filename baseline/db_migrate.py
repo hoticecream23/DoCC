@@ -141,6 +141,11 @@ def _reroute_failed(conn: sqlite3.Connection) -> None:
     _reroute(conn, "routing_status = 'failed'")
 
 
+def _reroute_auto(conn: sqlite3.Connection) -> None:
+    """Re-check rows routed to auto: before v4 a class below AUTO_FILE_MIN could auto-file."""
+    _reroute(conn, "routing_status = 'auto'")
+
+
 # The importer's convention: class corrections come from the Documents sheet as
 # field "class", tag corrections from the Tags sheet as "tag:<name>", the rest
 # from the Metadata sheet. The sheet decides when the source names one.
@@ -174,8 +179,10 @@ _V3: tuple[Step, ...] = (
     _reroute_failed,
 )
 
+_V4: tuple[Step, ...] = (_reroute_auto,)
+
 # Ordered (version, steps). Append a new version; never edit an applied one.
-MIGRATIONS: tuple[tuple[int, tuple[Step, ...]], ...] = ((1, _V1), (2, _V2), (3, _V3))
+MIGRATIONS: tuple[tuple[int, tuple[Step, ...]], ...] = ((1, _V1), (2, _V2), (3, _V3), (4, _V4))
 LATEST_VERSION = MIGRATIONS[-1][0]
 
 

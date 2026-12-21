@@ -58,7 +58,7 @@ def test_the_saved_file_is_named_by_the_server_not_the_client(client, monkeypatc
         return real(path, *args)
 
     monkeypatch.setattr(api_app, "process_document", spy)
-    assert _upload(client, "process", "Quarterly Bill.TXT", DATA).json()["filename"] == "Quarterly Bill.TXT"
+    assert _upload(client, "process?view=full", "Quarterly Bill.TXT", DATA).json()["filename"] == "Quarterly Bill.TXT"
     assert seen == [api_app.UPLOAD_STEM + ".txt"]
 
 
@@ -74,8 +74,9 @@ def test_a_job_store_error_on_submit_still_removes_the_upload(cfg, tmp_path, mon
 
 
 def test_no_response_shows_a_server_path(client, tmp_path):
-    rec = _upload(client, "process", "x.txt", DATA).json()
-    bodies = [json.dumps(rec)] + [client.get(f"{V1}{p}").text for p in ("/documents", f"/documents/{rec['doc_id']}")]
+    rec = _upload(client, "process?view=full", "x.txt", DATA).json()
+    bodies = [json.dumps(rec), _upload(client, "process", "x.txt", DATA).text]
+    bodies += [client.get(f"{V1}{p}").text for p in ("/documents", f"/documents/{rec['doc_id']}")]
     uploads = tmp_path / "uploads"
     for body in bodies:
         assert str(uploads) not in body.replace("\\\\", "\\") and uploads.as_posix() not in body

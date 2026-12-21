@@ -508,9 +508,15 @@ def _read_routes(api: ApiState) -> APIRouter:
             found = api.runner.get(job_id)
         if found is not None:
             return _job_status(api, found, view)
-        record = api.read(lambda conn: db.get_document(conn, ref)) if api.conn is not None else None
-        if record is None:
+        stored, record = (
+            api.read(lambda conn: (db.document_cabinet(conn, ref) is not None, db.get_document(conn, ref)))
+            if api.conn is not None
+            else (False, None)
+        )
+        if not stored:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown job_id or doc_id")
+        if record is None:  # stored, but its record_json no longer parses
+            raise HTTPException(HTTP_UNREADABLE, UNREADABLE_RECORD_ERROR)
         shown = api.shown(_named(record, record.filename), view)
         progress, stage = dcs.PROGRESS_DONE, dcs.STAGE_DONE
         return DcsStatus(

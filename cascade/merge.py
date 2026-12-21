@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, TypedDict
 
 from baseline.config import Config
+from baseline.db_registry import AUTO_FILE_MIN
 from baseline.metadata import CHECKSUM_VALIDATORS, NormCtx, normalize
 from baseline.metadata.fields import Candidate, candidates_for
 from baseline.schema import (
@@ -125,7 +126,8 @@ def decide_class(
     """Choose the class: a short circuit rule wins, otherwise the model's label.
 
     The model's label gets tiers.agree when the baseline classifier chose the same
-    label without falling back, else tiers.vlm_class. The label never changes.
+    label without falling back and at confidence AUTO_FILE_MIN or more, else
+    tiers.vlm_class. The label never changes.
 
     Args:
         rules: Rule score per class.
@@ -160,6 +162,7 @@ def decide_class(
     agrees = (
         baseline is not None
         and baseline.method != ClassifyMethod.FALLBACK
+        and baseline.confidence >= AUTO_FILE_MIN
         and answer.label != unknown
         and baseline.label == answer.label
     )

@@ -1,3 +1,5 @@
+import pytest
+
 from baseline.classify import rule_scores
 from baseline.metadata import extract_fields
 from baseline.schema import ClassifyMethod, MetadataMethod
@@ -251,10 +253,10 @@ def test_an_empty_model_value_is_not_present(cfg):
     assert "total_amount" not in parse_answer(json.dumps({"class": "invoice", "fields": fields}), cfg).fields
 
 
-def _base(label, method=ClassifyMethod.TFIDF_SVM):
+def _base(label, method=ClassifyMethod.TFIDF_SVM, confidence=0.9):
     from baseline.schema import Classification
 
-    return Classification(label=label, confidence=0.6, all_scores={label: 0.6}, method=method)
+    return Classification(label=label, confidence=confidence, all_scores={label: confidence}, method=method)
 
 
 def _decide_class(cfg, label, baseline, rules=None):
@@ -278,6 +280,27 @@ def test_a_model_class_the_baseline_disagrees_with_keeps_the_model_tier(cfg):
 def test_a_baseline_fallback_or_an_unknown_label_is_no_agreement(cfg):
     assert _decide_class(cfg, "receipt", _base("receipt", ClassifyMethod.FALLBACK))[0].confidence == 0.8
     assert _decide_class(cfg, "unknown", _base("unknown"))[0].confidence == 0.0
+
+
+def _route(c):
+    from test_db_registry import _record
+
+    from baseline.db_registry import routing_status
+
+    return routing_status(_record().model_copy(update={"classification": c}))
+
+
+@pytest.mark.parametrize(
+    ("method", "confidence"), [(ClassifyMethod.TFIDF_SVM, 0.46), (ClassifyMethod.RULE, 0.7)], ids=["svm", "rule"]
+)
+def test_a_weak_baseline_with_the_same_label_is_no_agreement(cfg, method, confidence):
+    c, prov = _decide_class(cfg, "receipt", _base("receipt", method, confidence))
+    assert (c.confidence, prov["baseline_agrees"], _route(c)) == (0.8, False, "review")
+
+
+def test_a_strong_baseline_with_the_same_label_files_automatically(cfg):
+    c, prov = _decide_class(cfg, "receipt", _base("receipt", confidence=0.85))
+    assert (c.confidence, prov["baseline_agrees"], _route(c)) == (0.9, True, "auto")
 
 
 def test_a_short_circuit_rule_ignores_the_baseline_agreement(cfg):
